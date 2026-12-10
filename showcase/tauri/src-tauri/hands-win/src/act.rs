@@ -129,8 +129,10 @@ fn take_real() -> bool {
     B.lock().unwrap().used_real = true;
     progress(json!({ "ev": "borrow" }));
     ms(900);
+    // 2.5 s without a key or mouse movement: a short pause mid-sentence isn't the user being done (a 1 s gap was, and
+    // their next keys landed in the borrowed app).
     let until = Instant::now() + Duration::from_secs(8);
-    while idle_ms() < 1000 {
+    while idle_ms() < 2500 {
         if Instant::now() > until {
             progress(json!({ "ev": "return" }));
             B.lock().unwrap().user_busy = true;
@@ -202,7 +204,7 @@ impl Ctx {
         self.i + 1
     }
     fn busy(&self) -> String {
-        format!("Step {}: needs the real mouse, but the user was typing or using the mouse, so I didn't take over (their keys would have gone into {}). Nothing after it ran. Tell them, and offer to finish when they're free.", self.n(), self.w.app)
+        format!("Step {}: needs the real mouse or keyboard, but the user was typing or using the mouse, so I didn't take over (their keys would have gone into {}). Nothing after it ran. Do it without the keyboard instead: click_text the control by its words (that works in the background), or for playing and pausing {{do:'media', key:'play_pause'}}. Otherwise tell them, and offer to finish when they're free.", self.n(), self.w.app)
     }
     fn stop(&self, msg: String) -> ! {
         out(json!({ "ok": false, "error": msg, "done": self.done }))
@@ -915,6 +917,17 @@ impl Ctx {
                 } else {
                     format!("hovered \"{label}\" (now showing: {})", shown.join(", "))
                 });
+            }
+            // Play/pause, next, volume…: Windows' media keys, which reach what's playing without focus, so the user
+            // keeps typing where they are. Never takes the real keyboard (see the borrow check before each step).
+            "media" => {
+                let key = s_str(s, "key").or_else(|| s_str(s, "text")).unwrap_or("play_pause");
+                let Some(vk) = crate::logic::media_vk(key) else {
+                    return Err(format!("Step {n}: unknown media key {key} (play_pause, next, previous, stop, mute, volume_up, volume_down)"));
+                };
+                self.emit_step("key", None, None, key, None);
+                press_combo(0, vk);
+                self.done.push(format!("pressed the media key {key}"));
             }
             "wait" => {
                 let secs = s.get("seconds").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.0, 5.0);

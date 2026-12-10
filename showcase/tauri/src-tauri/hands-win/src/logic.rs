@@ -490,9 +490,24 @@ pub fn vk(name: &str) -> Option<u16> {
     })
 }
 
-/// Keys that need the "extended" flag when sent (arrows and the block above them).
+/// Keys that need the "extended" flag when sent (arrows, the block above them, and the media keys).
 pub fn is_extended(vk: u16) -> bool {
-    (0x21..=0x28).contains(&vk) || vk == 0x2D || vk == 0x2E
+    (0x21..=0x28).contains(&vk) || vk == 0x2D || vk == 0x2E || (0xAD..=0xB3).contains(&vk)
+}
+
+/// A media key's virtual-key code. Windows sends these to whatever is playing (a browser tab's video, Spotify…),
+/// whichever app is in front, so they need no focus and never take the keyboard from the user.
+pub fn media_vk(name: &str) -> Option<u16> {
+    Some(match name.trim().to_lowercase().replace([' ', '-'], "_").as_str() {
+        "play_pause" | "playpause" | "play" | "pause" | "toggle" => 0xB3,
+        "next" | "next_track" | "skip" => 0xB0,
+        "previous" | "prev" | "previous_track" | "prev_track" | "back" => 0xB1,
+        "stop" => 0xB2,
+        "mute" | "unmute" | "mute_toggle" => 0xAD,
+        "volume_down" | "quieter" => 0xAE,
+        "volume_up" | "louder" => 0xAF,
+        _ => return None,
+    })
 }
 
 /// "cmd+a", "shift+tab", "return", "*": the modifiers (cmd is Ctrl on Windows) and the key's code.
@@ -827,6 +842,17 @@ pub fn self_test() -> Vec<(&'static str, bool)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn media_keys() {
+        use super::{is_extended, media_vk};
+        assert_eq!(media_vk("play_pause"), Some(0xB3));
+        assert_eq!(media_vk("Pause"), Some(0xB3));
+        assert_eq!(media_vk("next track"), Some(0xB0));
+        assert_eq!(media_vk("volume-up"), Some(0xAF));
+        assert_eq!(media_vk("k"), None);
+        assert!(is_extended(0xB3) && is_extended(0xAD) && !is_extended(0x20));
+    }
+
     #[test]
     fn self_test_passes() {
         let bad: Vec<_> = super::self_test().into_iter().filter(|c| !c.1).map(|c| c.0).collect();
