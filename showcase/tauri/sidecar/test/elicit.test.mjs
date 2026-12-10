@@ -127,6 +127,15 @@ const google = {
 }
 // "Latest" questions search afresh instead of reusing ids from earlier in the chat.
 assert.match(createMcpTools({ mcp: {}, ask: async () => null, isYes, checkCall: checkMcpCall }).find((t) => t.name === 'use_connection').description, /search again every time, even if you searched earlier in the chat/);
+// Google Calendar: the connect tool knows its address and scopes, and "my next event" lists from now.
+{
+  const tools = createMcpTools({ mcp: {}, ask: async () => null, isYes, checkCall: checkMcpCall });
+  const add = tools.find((t) => t.name === 'add_connection').description;
+  assert.match(add, /https:\/\/calendarmcp\.googleapis\.com\/mcp\/v1 with/);
+  for (const sc of ['calendar.calendarlist.readonly', 'calendar.events.freebusy', 'calendar.events.readonly', 'calendar.events.']) assert.ok(add.includes(`https://www.googleapis.com/auth/${sc}`), sc);
+  assert.match(add, /never \/mcp\/v1self/);
+  assert.match(tools.find((t) => t.name === 'use_connection').description, /list_events from now .* orderBy startTime/);
+}
 // End to end: gg's client, as Roamies makes it, against a server that answers tools/call like Google's /mcp/v1:
 // "input_required" with an approval_choice form, then the result once the call comes back with the answer.
 const seen = [];
