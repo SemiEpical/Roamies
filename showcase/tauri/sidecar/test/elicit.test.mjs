@@ -9,7 +9,8 @@ import path from 'node:path';
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'roamies-elicit-test-'));
 process.env.HOME = TMP; process.env.USERPROFILE = TMP; delete process.env.ROAMIES_DATA_DIR;
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
-const { approvalAsk, createElicit, createMcp, newestFirst } = await import('../mcp.mjs');
+const { approvalAsk, createElicit, createMcp, createMcpTools, newestFirst } = await import('../mcp.mjs');
+const { checkMcpCall } = await import('../safety.mjs');
 const { isYes } = await import('../safety.mjs');
 
 const google = {
@@ -71,8 +72,28 @@ const google = {
   assert.deepEqual(ids(newestFirst(got)), ['1a25ee909caf7744', '1a25ee8454cfd6f5', '1a25416238804ec1', '1a243557296d66f3', '1a243550e4a97af1']);
   assert.deepEqual(ids(newestFirst([{ type: 'text', text: got }])[0].text), ids(newestFirst(got)));
   assert.equal(newestFirst('{"threads":[{"id":"b"},{"id":"a"}]}'), '{"threads":[{"id":"b"},{"id":"a"}]}');
+  const cut = JSON.parse(newestFirst(JSON.stringify({ ...JSON.parse(got), nextPageToken: 'p2' }), 2));
+  assert.deepEqual(cut.threads.map((t) => t.id), ['1a25ee909caf7744', '1a25ee8454cfd6f5']);
+  assert.equal(cut.nextPageToken, undefined);
   assert.equal(newestFirst('plain text'), 'plain text');
   assert.equal(newestFirst('{not json'), '{not json');
+}
+// use_connection on Gmail: a search for 2 asks Gmail for 50, then hands back the 2 newest. Other servers as asked.
+{
+  const five = JSON.stringify({ threads: [{ id: '1a25ee909caf7744' }, { id: '1a243550e4a97af1' }, { id: '1a25ee8454cfd6f5' }, { id: '1a25416238804ec1' }, { id: '1a243557296d66f3' }] });
+  const sent = [];
+  const fakeMcp = {
+    tool: async () => ({ annotations: { readOnlyHint: true }, execute: async (a) => { sent.push(a); return [{ type: 'text', text: five }]; } }),
+    status: () => [{ name: 'gmail', where: 'https://gmailmcp.googleapis.com/mcp/v1' }, { name: 'other', where: 'https://example.com/mcp' }],
+  };
+  const use = createMcpTools({ mcp: fakeMcp, ask: async () => null, isYes, checkCall: checkMcpCall }).find((t) => t.name === 'use_connection');
+  const r = await use.execute({ server: 'gmail', tool: 'search_threads', args: '{"query":"in:inbox","pageSize":2}' });
+  assert.deepEqual(sent[0], { query: 'in:inbox', pageSize: 50 });
+  assert.deepEqual(JSON.parse(r[0].text).threads.map((t) => t.id), ['1a25ee909caf7744', '1a25ee8454cfd6f5']);
+  await use.execute({ server: 'gmail', tool: 'search_threads', args: '{"query":"x","pageToken":"p2"}' });
+  assert.deepEqual(sent[1], { query: 'x', pageToken: 'p2' });
+  await use.execute({ server: 'other', tool: 'search_threads', args: '{"pageSize":2}' });
+  assert.deepEqual(sent[2], { pageSize: 2 });
 }
 // End to end: gg's client, as Roamies makes it, against a server that answers tools/call like Google's /mcp/v1:
 // "input_required" with an approval_choice form, then the result once the call comes back with the answer.

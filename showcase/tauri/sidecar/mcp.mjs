@@ -289,22 +289,25 @@ const clipText = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
 // Gmail's search_threads comes back in its own order, not newest first, and without dates, so "my latest email" read
 // an older one. Gmail's ids are 16 hex digits that grow with time (the order Gmail's inbox shows), so a result whose
 // threads or messages all carry such ids is put newest first. Anything else passes through untouched.
-const GMAIL_ID = /^[0-9a-f]{16}$/;
-function sortNewest(j) {
+const GMAIL_ID = /^[0-9a-f]{16}$/, GMAIL_MOST = 50, GMAIL_DEFAULT = 20;
+function sortNewest(j, keep = 0) {
   if (!j || typeof j !== 'object') return false;
   let changed = false;
   for (const key of ['threads', 'messages']) {
     const list = j[key];
     if (!Array.isArray(list) || list.length < 2 || !list.every((x) => GMAIL_ID.test(String(x?.id ?? '')))) continue;
     list.sort((a, b) => (BigInt(`0x${b.id}`) > BigInt(`0x${a.id}`) ? 1 : -1));
+    // Cut back to the size asked for. The next page would follow Gmail's order, not this one, so it's left off.
+    if (keep > 0 && list.length > keep) { list.length = keep; delete j.nextPageToken; }
     changed = true;
   }
   return changed;
 }
-export function newestFirst(result) {
+/** keep: how many to hand back after sorting (0: all). */
+export function newestFirst(result, keep = 0) {
   const fix = (text) => {
     if (typeof text !== 'string' || !text.trimStart().startsWith('{')) return text;
-    try { const j = JSON.parse(text); return sortNewest(j) ? JSON.stringify(j) : text; } catch { return text; }
+    try { const j = JSON.parse(text); return sortNewest(j, keep) ? JSON.stringify(j) : text; } catch { return text; }
   };
   if (typeof result === 'string') return fix(result);
   if (Array.isArray(result)) return result.map((b) => (b?.type === 'text' ? { ...b, text: fix(b.text) } : b));
@@ -418,7 +421,11 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ski
         // Always allow covers a connection's ordinary tools; the ones that delete, send or pay (v.always) still ask.
         if (v.level !== 'safe' && !(trusted(server) && !v.always) && !(await confirm(`${server}: ${tool} ${clipText(JSON.stringify(parsed), 160)}`, ctx, v.always))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
         try {
-          return newestFirst(await t.execute(parsed, ctx));
+          // Gmail ranks its own way, so a short search (pageSize 2) could miss the newest: ask for its most, put those
+          // newest first, then hand back as many as were asked for.
+          const widen = tool === 'search_threads' && !parsed.pageToken && /^https:\/\/gmailmcp\.googleapis\.com\//.test(mcp.status().find((x) => x.name === server)?.where ?? '');
+          const out = newestFirst(await t.execute(widen ? { ...parsed, pageSize: GMAIL_MOST } : parsed, ctx), widen ? Number(parsed.pageSize) || GMAIL_DEFAULT : 0);
+          return out;
         } catch (e) {
           if (!UNAUTHORIZED.test(String(e?.message ?? e))) throw e;
           mcp.needsLogin?.(server);
