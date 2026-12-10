@@ -614,11 +614,19 @@ impl Ctx {
                     Some(k) => tree.press_text(k),
                     None => press(&e.el),
                 };
-                if !pressed {
-                    let Some(f) = live_rect(&e.el).or(e.r) else { return Err(format!("Step {n}: couldn't click \"{q}\".")) };
-                    self.real_click(f.mid_x(), f.mid_y())?;
+                // A player's Play/Pause button the app won't press in the background, while the user is typing or
+                // using the mouse: the media key does the same, without taking their keyboard or bringing the window
+                // forward (a real click would, and their next keys would land in the video).
+                if !pressed && is_play_pause(&text) && idle_ms() < 2500 {
+                    press_combo(0, 0xB3);
+                    self.done.push(format!("pressed the play/pause media key instead of clicking \"{text}\" (it couldn't be pressed in the background, and the user was busy)"));
+                } else {
+                    if !pressed {
+                        let Some(f) = live_rect(&e.el).or(e.r) else { return Err(format!("Step {n}: couldn't click \"{q}\".")) };
+                        self.real_click(f.mid_x(), f.mid_y())?;
+                    }
+                    self.done.push(format!("clicked \"{text}\"{opened}"));
                 }
-                self.done.push(format!("clicked \"{text}\"{opened}"));
                 ms(150);
                 self.controls = walk(&self.w);
             }

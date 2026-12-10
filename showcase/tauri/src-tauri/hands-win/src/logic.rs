@@ -495,6 +495,17 @@ pub fn is_extended(vk: u16) -> bool {
     (0x21..=0x28).contains(&vk) || vk == 0x2D || vk == 0x2E || (0xAD..=0xB3).contains(&vk)
 }
 
+/// A video or music player's own Play or Pause button, by its words: "Pause (k)" (YouTube), "Play", "Play/Pause".
+/// Not "Play all", "Playlist" or "Play next": the media key does something else there.
+pub fn is_play_pause(label: &str) -> bool {
+    let mut t = label.trim().to_lowercase();
+    if let Some(i) = t.find('(') {
+        t.truncate(i);
+    }
+    let t = t.trim().trim_end_matches(['.', ':']).trim();
+    matches!(t, "play" | "pause" | "play/pause" | "play / pause" | "play pause" | "pause video" | "play video" | "resume")
+}
+
 /// A media key's virtual-key code. Windows sends these to whatever is playing (a browser tab's video, Spotify…),
 /// whichever app is in front, so they need no focus and never take the keyboard from the user.
 pub fn media_vk(name: &str) -> Option<u16> {
@@ -851,6 +862,17 @@ mod tests {
         assert_eq!(media_vk("volume-up"), Some(0xAF));
         assert_eq!(media_vk("k"), None);
         assert!(is_extended(0xB3) && is_extended(0xAD) && !is_extended(0x20));
+    }
+
+    #[test]
+    fn play_pause_buttons() {
+        use super::is_play_pause;
+        for yes in ["Pause (k)", "Play (k)", "Play", "pause", "Play/Pause", "Pause video", "Resume"] {
+            assert!(is_play_pause(yes), "{yes}");
+        }
+        for no in ["Play all", "Playlist", "Play next", "Pause history", "Autoplay is on", ""] {
+            assert!(!is_play_pause(no), "{no}");
+        }
     }
 
     #[test]
