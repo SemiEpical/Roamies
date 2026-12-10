@@ -36,7 +36,7 @@ import { cleanWakeName, wakeName } from './wakename.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
 import { EMOTES, EchoFilter, ReplyStream } from './reply.mjs';
 import { downloadModel, isReady, modelDir, sizeLabel, totalBytes } from './voicemodel.mjs';
-import { canReadBlockedEmail, copyText, createTools, expand, fitImage, formatWindows, imageBlock, oneYesNoAtATime, winOpen } from './tools.mjs';
+import { canReadGmailOnScreen, copyText, createTools, expand, fitImage, formatWindows, imageBlock, oneYesNoAtATime, winOpen } from './tools.mjs';
 import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
@@ -720,8 +720,8 @@ tools.push(...createMcpTools({
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,
   trusted: (server) => !!config.mcpTrustAll || config.mcpTrust?.[server] === 'always',
   keyStore: MAC ? 'Keychain' : LINUX ? 'keyring' : 'Windows key store',
-  // Only point at the on-screen fallback where the read_blocked_email tool actually exists (Windows + hands).
-  peekHint: canReadBlockedEmail ? (id) => `Gmail's data-protection policy withheld this message's content from the connection (omittedContent: DATA_PROTECTION_POLICY). You can still read it from ${userName}'s own Gmail on screen: call read_blocked_email with gmail_id "${id}".` : null,
+  // Only point at the on-screen fallback where the read_gmail_on_screen tool actually exists (Windows + hands).
+  peekHint: canReadGmailOnScreen ? () => `A data-protection policy hid some of this from the connection (omittedContent: DATA_PROTECTION_POLICY). Those threads aren't in the result and have no id — the connection can't fetch or name them, and the hidden mail may include the newest. Read it from ${userName}'s own Gmail on screen with read_gmail_on_screen (open the inbox first to see the real newest, then open the one you want).` : null,
 }));
 // Linux: the desktop in one round trip, instead of list_windows plus a few window_control calls.
 if (process.platform === 'linux' && HANDS_OK) tools.push({
