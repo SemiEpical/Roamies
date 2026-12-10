@@ -28,7 +28,7 @@ test('monitorTarget reads the ways a model writes a monitor', () => {
 
 test('describeMonitor says where it is and whether the user is there', () => {
   assert.equal(describeMonitor(twoMonitors.monitors[0], 2), 'Monitor 1 (leftmost, 1920×1080)');
-  assert.equal(describeMonitor(twoMonitors.monitors[1], 2), 'Monitor 2 (rightmost, main display, 2560×1440, the user is working here, mouse pointer here)');
+  assert.equal(describeMonitor(twoMonitors.monitors[1], 2), 'Monitor 2 (rightmost, main display, 2560×1440, THE USER IS HERE (mouse pointer))');
   assert.equal(describeMonitor({ n: 1, bounds: [0, 0, 1920, 1080], primary: true }, 1), 'Monitor 1 (main display, 1920×1080)');
 });
 
@@ -42,6 +42,18 @@ test('Windows windows are grouped by monitor, with ids to target the other one',
   assert.ok(lines[4].includes('window:11  Code — main.rs  (frontmost app)'));
   assert.match(text, /monitor:N/);
   assert.doesNotMatch(text, /Workspace/);
+});
+
+test('the mouse pointer says where the user is, even when the app in front is on the other monitor', () => {
+  // Asked by voice from the right monitor: the mouse moved there, the left app kept the focus.
+  const res = { ...twoMonitors, monitors: [
+    { n: 1, bounds: [0, 0, 1920, 1080], primary: true, front: true, cursor: false },
+    { n: 2, bounds: [1920, 0, 1920, 1080], primary: false, front: false, cursor: true },
+  ] };
+  const text = formatWindows(res);
+  assert.match(text, /Monitor 1 \(leftmost, main display, 1920×1080, the app in front is here\):/);
+  assert.match(text, /Monitor 2 \(rightmost, 1920×1080, THE USER IS HERE \(mouse pointer\)\):/);
+  assert.match(text, /"This monitor" means monitor 2 .*"my other monitor" means monitor 1,/);
 });
 
 test('a monitor with no windows says so; a window on an unknown monitor still shows', () => {

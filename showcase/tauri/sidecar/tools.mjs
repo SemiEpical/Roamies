@@ -187,7 +187,9 @@ const wholeScreen = (t) => t === 'screen' || String(t).startsWith('monitor:');
 export function describeMonitor(m, count) {
   const [, , w, h] = m.bounds ?? [];
   const where = count > 1 ? (m.n === 1 ? 'leftmost' : m.n === count ? 'rightmost' : 'middle') : '';
-  const notes = [where, m.primary ? 'main display' : '', w && h ? `${w}×${h}` : '', m.front ? 'the user is working here' : '', m.cursor ? 'mouse pointer here' : ''].filter(Boolean);
+  // Where the user is: the mouse pointer (the Roamie follows it, and asking by voice moves no focus). The app in
+  // front can still be on another monitor, so it's only noted, never called "where the user is".
+  const notes = [where, m.primary ? 'main display' : '', w && h ? `${w}×${h}` : '', m.cursor ? 'THE USER IS HERE (mouse pointer)' : '', m.front && !m.cursor ? 'the app in front is here' : ''].filter(Boolean);
   return `Monitor ${m.n}${notes.length ? ` (${notes.join(', ')})` : ''}`;
 }
 // Windows (the OS): windows grouped by the monitor they're on, so "my other monitor" can be found.
@@ -202,7 +204,8 @@ function formatByMonitor(res) {
     if (!list.length) out.push('  (no windows)');
     for (const w of list) out.push(`  window:${w.id}  ${w.app}${w.title ? ` — ${w.title}` : ''}${w.frontApp ? '  (frontmost app)' : ''}`);
   }
-  if (mons.length > 1) out.push("Another monitor than the one the user is working on: use its window:<id> as the target (read_window, act_in_app, draw, take_screenshot) so the user's own window isn't used, or take_screenshot target 'monitor:N' to see a whole monitor.");
+  const here = mons.find((m) => m.cursor) ?? mons.find((m) => m.front);
+  if (mons.length > 1) out.push(`"This monitor" means monitor ${here?.n ?? '?'} (where the mouse pointer is); "my other monitor" means ${mons.filter((m) => m !== here).map((m) => `monitor ${m.n}`).join(' or ')}, even if the app in front is there. For another monitor use its window:<id> as the target (read_window, act_in_app, draw, take_screenshot), or take_screenshot target 'monitor:N' to see the whole monitor.`);
   return out.join('\n');
 }
 // read_window and act_in_app output: visible controls first, then up to 15 scrolled out of view.
@@ -893,7 +896,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   const tools = [
     {
       name: 'take_screenshot',
-      description: "Look at the screen, only for what words can't show (images, layout, colours). target: 'front' (the window they're in: the default for 'this' or 'here'), an app name ('browser', 'Figma'; works behind other windows), 'window:<id>' from list_windows, or 'screen' (the main display only, when it must be everything there). Several monitors: 'monitor:N' for one whole monitor (list_windows shows which monitor each window is on and which one the user is working on); when they ask about their other monitor, look there, not at 'front'.",
+      description: "Look at the screen, only for what words can't show (images, layout, colours). target: 'front' (the window they're in: the default for 'this' or 'here'), an app name ('browser', 'Figma'; works behind other windows), 'window:<id>' from list_windows, or 'screen' (the main display only, when it must be everything there). Several monitors: 'monitor:N' for one whole monitor (list_windows shows which monitor each window is on and which one the user is on: the one with the mouse pointer); when they ask about their other monitor, look there, not at 'front'.",
       parameters: z.object({ target: z.string().optional() }), execute: screenshot,
     },
     {
@@ -920,7 +923,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     // The hands helper's tools: on macOS always (they explain what's missing), elsewhere when the helper is there.
     ...(HANDS_OK ? [
       {
-        name: 'list_windows', description: process.platform === 'win32' ? 'List every open app window grouped by monitor: which monitor the user is working on, where the mouse pointer is, and each window\'s id. Use it when they mention another monitor or screen.' : 'List every open app window grouped by workspace, with the current workspace, fullscreen and floating state, and the frontmost app.',
+        name: 'list_windows', description: process.platform === 'win32' ? 'List every open app window grouped by monitor: which monitor the user is on (the mouse pointer\'s) and each window\'s id. Use it whenever they mention a monitor or screen, before looking: never guess which one they mean.' : 'List every open app window grouped by workspace, with the current workspace, fullscreen and floating state, and the frontmost app.',
         parameters: z.object({}),
         execute: async () => formatWindows(await hands('windows')),
       },
