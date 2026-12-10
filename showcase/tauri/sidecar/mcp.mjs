@@ -296,12 +296,40 @@ function sortNewest(j, keep = 0) {
   for (const key of ['threads', 'messages']) {
     const list = j[key];
     if (!Array.isArray(list) || list.length < 2 || !list.every((x) => GMAIL_ID.test(String(x?.id ?? '')))) continue;
-    list.sort((a, b) => (BigInt(`0x${b.id}`) > BigInt(`0x${a.id}`) ? 1 : -1));
+    list.sort((a, b) => (latestId(b) > latestId(a) ? 1 : latestId(b) < latestId(a) ? -1 : 0));
     // Cut back to the size asked for. The next page would follow Gmail's order, not this one, so it's left off.
     if (keep > 0 && list.length > keep) { list.length = keep; delete j.nextPageToken; }
     changed = true;
   }
   return changed;
+}
+// A thread's id is its first message's; the inbox orders by the newest message, which the summary view lists.
+function latestId(x) {
+  let best = BigInt(`0x${x.id}`);
+  for (const m of Array.isArray(x.messages) ? x.messages : []) if (GMAIL_ID.test(String(m?.id ?? ''))) { const v = BigInt(`0x${m.id}`); if (v > best) best = v; }
+  return best;
+}
+const resultJson = (r) => {
+  const text = typeof r === 'string' ? r : Array.isArray(r) ? r.find((b) => b?.type === 'text')?.text : null;
+  try { return typeof text === 'string' ? JSON.parse(text) : null; } catch { return null; }
+};
+// Gmail ranks its own way, and even its first 50 can miss the newest (a 74-thread inbox left out the 4th newest). A
+// search whose results all fit in one page holds every match, so sorting it is exact: try the query over the last
+// day, then wider windows, and use the first that holds as many as were asked for. A query that already names
+// dates gets one widened search. Each try is one call; an approval, if Google asks, covers that one call.
+const WINDOWS = [1, 3, 7, 14, 30, 90, 365, 3650];
+const DATED = /\b(newer_than|older_than|after|before|newer|older):/i;
+export async function gmailNewest(call, args) {
+  const keep = Math.max(1, Math.min(GMAIL_MOST, Number(args.pageSize) || GMAIL_DEFAULT));
+  const query = String(args.query ?? '').trim();
+  if (!DATED.test(query)) {
+    for (const days of WINDOWS) {
+      const r = await call({ ...args, query: `${query ? `(${query}) ` : ''}newer_than:${days}d`, pageSize: GMAIL_MOST });
+      const n = resultJson(r)?.threads?.length ?? 0;
+      if (n >= keep || (n > 0 && days === WINDOWS.at(-1))) return newestFirst(r, keep);
+    }
+  }
+  return newestFirst(await call({ ...args, pageSize: GMAIL_MOST }), keep);
 }
 /** keep: how many to hand back after sorting (0: all). */
 export function newestFirst(result, keep = 0) {
@@ -421,11 +449,9 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ski
         // Always allow covers a connection's ordinary tools; the ones that delete, send or pay (v.always) still ask.
         if (v.level !== 'safe' && !(trusted(server) && !v.always) && !(await confirm(`${server}: ${tool} ${clipText(JSON.stringify(parsed), 160)}`, ctx, v.always))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
         try {
-          // Gmail ranks its own way, so a short search (pageSize 2) could miss the newest: ask for its most, put those
-          // newest first, then hand back as many as were asked for.
-          const widen = tool === 'search_threads' && !parsed.pageToken && /^https:\/\/gmailmcp\.googleapis\.com\//.test(mcp.status().find((x) => x.name === server)?.where ?? '');
-          const out = newestFirst(await t.execute(widen ? { ...parsed, pageSize: GMAIL_MOST } : parsed, ctx), widen ? Number(parsed.pageSize) || GMAIL_DEFAULT : 0);
-          return out;
+          const gmail = tool === 'search_threads' && !parsed.pageToken && /^https:\/\/gmailmcp\.googleapis\.com\//.test(mcp.status().find((x) => x.name === server)?.where ?? '');
+          if (gmail) return await gmailNewest((a) => t.execute(a, ctx), parsed);
+          return newestFirst(await t.execute(parsed, ctx));
         } catch (e) {
           if (!UNAUTHORIZED.test(String(e?.message ?? e))) throw e;
           mcp.needsLogin?.(server);

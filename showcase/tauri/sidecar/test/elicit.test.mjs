@@ -9,7 +9,7 @@ import path from 'node:path';
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'roamies-elicit-test-'));
 process.env.HOME = TMP; process.env.USERPROFILE = TMP; delete process.env.ROAMIES_DATA_DIR;
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
-const { approvalAsk, createElicit, createMcp, createMcpTools, newestFirst } = await import('../mcp.mjs');
+const { approvalAsk, createElicit, createMcp, createMcpTools, gmailNewest, newestFirst } = await import('../mcp.mjs');
 const { checkMcpCall } = await import('../safety.mjs');
 const { isYes } = await import('../safety.mjs');
 
@@ -88,12 +88,39 @@ const google = {
   };
   const use = createMcpTools({ mcp: fakeMcp, ask: async () => null, isYes, checkCall: checkMcpCall }).find((t) => t.name === 'use_connection');
   const r = await use.execute({ server: 'gmail', tool: 'search_threads', args: '{"query":"in:inbox","pageSize":2}' });
-  assert.deepEqual(sent[0], { query: 'in:inbox', pageSize: 50 });
+  assert.deepEqual(sent[0], { query: '(in:inbox) newer_than:1d', pageSize: 50 });
   assert.deepEqual(JSON.parse(r[0].text).threads.map((t) => t.id), ['1a25ee909caf7744', '1a25ee8454cfd6f5']);
   await use.execute({ server: 'gmail', tool: 'search_threads', args: '{"query":"x","pageToken":"p2"}' });
   assert.deepEqual(sent[1], { query: 'x', pageToken: 'p2' });
   await use.execute({ server: 'other', tool: 'search_threads', args: '{"pageSize":2}' });
   assert.deepEqual(sent[2], { pageSize: 2 });
+}
+// A 74-thread inbox where Gmail's own first 50 leave out the 4th newest (it happened): narrowing by date finds it.
+{
+  const DAY = 86_400_000, now = Date.UTC(2026, 11, 10);
+  // Ids grow with time like Gmail's; thread i arrived i/2 days ago (two a day), so the newest is i = 0.
+  const inbox = Array.from({ length: 74 }, (_, i) => ({ id: (0x1a25ee909caf7744n - BigInt(i) * 0x1000000000n).toString(16), at: now - i * DAY / 2 }));
+  // Gmail's order: not by date. The 4th newest (i = 3) is ranked last.
+  const ranked = [...inbox].sort((a, b) => (a === inbox[3] ? 1 : b === inbox[3] ? -1 : (parseInt(a.id.slice(-4), 16) % 7) - (parseInt(b.id.slice(-4), 16) % 7)));
+  const calls = [];
+  const call = async (a) => {
+    calls.push(a.query);
+    const m = /newer_than:(\d+)d/.exec(a.query);
+    const hits = ranked.filter((t) => !m || t.at > now - Number(m[1]) * DAY).slice(0, a.pageSize).map(({ id }) => ({ id }));
+    return [{ type: 'text', text: JSON.stringify({ threads: hits }) }];
+  };
+  const plain = JSON.parse((await call({ query: 'in:inbox', pageSize: 50 }))[0].text).threads.map((t) => t.id);
+  assert.ok(!plain.includes(inbox[3].id), 'the setup: Gmail\'s first 50 miss the 4th newest');
+  calls.length = 0;
+  const got = JSON.parse((await gmailNewest(call, { query: 'in:inbox', pageSize: 4 }))[0].text).threads.map((t) => t.id);
+  assert.deepEqual(got, inbox.slice(0, 4).map((t) => t.id));
+  assert.deepEqual(calls, ['(in:inbox) newer_than:1d', '(in:inbox) newer_than:3d']);
+  // A dated query is left as it is (one widened search); a thread with a newer reply sorts by that reply.
+  calls.length = 0;
+  await gmailNewest(call, { query: 'in:inbox newer_than:2d', pageSize: 2 });
+  assert.deepEqual(calls, ['in:inbox newer_than:2d']);
+  const replied = JSON.stringify({ threads: [{ id: '1a2491e1fec97f79', messages: [{ id: '1a2491e1fec97f79' }] }, { id: '1a238e4bb89b4df1', messages: [{ id: '1a25ee909caf7744' }] }] });
+  assert.deepEqual(JSON.parse(newestFirst(replied)).threads.map((t) => t.id), ['1a238e4bb89b4df1', '1a2491e1fec97f79']);
 }
 // "Latest" questions search afresh instead of reusing ids from earlier in the chat.
 assert.match(createMcpTools({ mcp: {}, ask: async () => null, isYes, checkCall: checkMcpCall }).find((t) => t.name === 'use_connection').description, /search again every time, even if you searched earlier in the chat/);
