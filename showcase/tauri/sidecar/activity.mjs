@@ -5,7 +5,7 @@
 const base = (p) => String(p ?? '').split(/[\\/]+/).filter(Boolean).at(-1) || 'a folder';
 const host = (u) => { try { return new URL(String(u)).hostname.replace(/^www\./, ''); } catch { return 'a page'; } };
 const short = (s, n = 28) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
-const appOf = (t) => { t = String(t ?? '').trim(); return !t || t === 'screen' || t === 'front' || t.startsWith('window:') ? '' : short(t, 20); };
+const appOf = (t) => { t = String(t ?? '').trim(); return !t || t === 'screen' || /^monitor/i.test(t) || t === 'front' || t.startsWith('window:') ? '' : short(t, 20); };
 
 // [while it runs, once it's done] for a tool call; null for the ones that aren't worth a line.
 export function describe(name, args = {}) {

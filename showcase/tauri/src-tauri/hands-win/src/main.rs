@@ -4,8 +4,10 @@
 //
 //   roamies-hands windows                      visible windows, front to back
 //   roamies-hands front                        the app, window title and (for a browser) address in front
-//   roamies-hands capture <out.jpg> front|app:<name>|window:<id>|screen [max] [thumb thumbMax]
-//   roamies-hands locate front|app:<name>|window:<id>|screen
+//   roamies-hands capture <out.jpg> front|app:<name>|window:<id>|screen|monitor:<n> [max] [thumb thumbMax]
+//   roamies-hands locate front|app:<name>|window:<id>|screen|monitor:<n>
+//   roamies-hands monitors   (the displays, numbered 1… left to right; which one is the main one, has the app in
+//                             front, and has the mouse pointer)
 //   roamies-hands select <out.png>             drag to choose an area (Esc cancels)
 //   roamies-hands ui front|app:<name>|window:<id> [controls]
 //   roamies-hands locate-control <target> <id>
@@ -80,6 +82,13 @@ fn main() {
     fail(&format!("{cmd}: this helper only runs on Windows"));
 }
 
+/// The error for a "monitor:N" that isn't one of the displays.
+#[cfg(windows)]
+fn no_monitor(target: &str) -> String {
+    let n = win::monitors().len();
+    format!("There's no {target}: this computer has {n} monitor{}, numbered 1 to {n} from left to right.", if n == 1 { "" } else { "s" })
+}
+
 #[cfg(windows)]
 fn windows_main(cmd: &str, args: &[String]) -> ! {
     use logic::{app_matches, whole_match};
@@ -103,14 +112,16 @@ fn windows_main(cmd: &str, args: &[String]) -> ! {
                 }
                 i
             }).collect();
-            out(json!({ "ok": true, "windows": list }))
+            out(json!({ "ok": true, "windows": list, "monitors": win::monitors_info() }))
         }
+        "monitors" => out(json!({ "ok": true, "monitors": win::monitors_info() })),
         // Where the user is right now: the app in front (never Roamies), its window's title, and a browser's address.
         "front" => {
             let mut o = json!({ "ok": true });
             let Some(w) = resolve("front") else { out(o) };
             o["app"] = w.app.clone().into();
             o["exe"] = w.exe.clone().into();
+            o["monitor"] = win::monitor_of_window(win::hwnd(w.id)).into();
             let title = if win::front_pid() == Some(w.pid) { win::front_title() } else { w.title.clone() };
             if !title.is_empty() {
                 o["title"] = title.into();
@@ -127,6 +138,9 @@ fn windows_main(cmd: &str, args: &[String]) -> ! {
             if t == "screen" {
                 out(json!({ "ok": true, "what": "screen" }));
             }
+            if let Some((n, m)) = win::parse_monitor(t) {
+                out(json!({ "ok": true, "what": "monitor", "monitor": n, "bounds": m.pt().ints() }));
+            }
             let Some(w) = resolve(t) else { fail(&no_window(t)) };
             out(json!({ "ok": true, "window": win_info(&w) }))
         }
@@ -136,9 +150,17 @@ fn windows_main(cmd: &str, args: &[String]) -> ! {
             let thumb = arg(4);
             let thumb_max = arg(5).and_then(|m| m.parse().ok()).unwrap_or(900);
             let (shot, mut o) = if target == "screen" {
+                // The main display only (the others are "monitor:N"): say which one it is, and how many there are.
                 let m = win::primary();
+                let all = win::monitors_ordered();
+                let n = all.iter().position(|o| o.primary).map_or(1, |i| i + 1);
                 let Some(s) = capture::grab_screen(m.px) else { fail("Screen capture failed.") };
-                (s, json!({ "ok": true, "file": file, "what": "screen", "bounds": m.pt().ints() }))
+                (s, json!({ "ok": true, "file": file, "what": "screen", "monitor": n, "monitors": all.len(), "bounds": m.pt().ints() }))
+            } else if target.starts_with("monitor:") {
+                // One whole display, any of them: "monitor:2". Numbers as in `monitors`.
+                let Some((n, m)) = win::parse_monitor(target) else { fail(&no_monitor(target)) };
+                let Some(s) = capture::grab_screen(m.px) else { fail("Screen capture failed.") };
+                (s, json!({ "ok": true, "file": file, "what": "monitor", "monitor": n, "bounds": m.pt().ints() }))
             } else {
                 let Some(w) = resolve(target) else { fail(&no_window(target)) };
                 let Some((s, _)) = capture::grab_window(win::hwnd(w.id)) else { fail("Window capture failed.") };
@@ -189,8 +211,9 @@ fn windows_main(cmd: &str, args: &[String]) -> ! {
         }
         "ocr-find" => {
             let (Some(t), Some(text)) = (arg(1), arg(2)) else { fail("usage: ocr-find <target> <text> [all]") };
-            let w = if t == "screen" { None } else { Some(resolve(t).unwrap_or_else(|| fail("No matching window is open."))) };
-            match ocr::ocr_find(w.as_ref(), text, arg(3) == Some("all")) {
+            let mon = if t.starts_with("monitor:") { Some(win::parse_monitor(t).unwrap_or_else(|| fail(&no_monitor(t))).1) } else { None };
+            let w = if t == "screen" || mon.is_some() { None } else { Some(resolve(t).unwrap_or_else(|| fail("No matching window is open."))) };
+            match ocr::ocr_find(w.as_ref(), mon.as_ref(), text, arg(3) == Some("all")) {
                 Ok(m) => out(json!({ "ok": true, "matches": m })),
                 Err(e) => fail(&e),
             }
@@ -200,6 +223,8 @@ fn windows_main(cmd: &str, args: &[String]) -> ! {
             let (Some(t), Some(q)) = (arg(1), arg(2)) else { fail("usage: find-text <target> <text>") };
             let wins: Vec<logic::Win> = if t == "screen" {
                 windows()
+            } else if let Some(n) = t.strip_prefix("monitor:").and_then(|n| n.trim().parse::<usize>().ok()) {
+                windows().into_iter().filter(|w| win::monitor_of_window(win::hwnd(w.id)) == n).collect()
             } else if t == "front" {
                 resolve("front").map(|f| windows().into_iter().filter(|w| w.pid == f.pid).collect()).unwrap_or_default()
             } else if let Some(name) = t.strip_prefix("app:") {

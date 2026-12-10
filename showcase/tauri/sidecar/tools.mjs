@@ -177,10 +177,39 @@ async function launchApp(name, hands) {
   }
   return false;
 }
+// "monitor 2", "Monitor:2", "monitor:2" → "monitor:2"; anything else → null.
+export function monitorTarget(t) {
+  const m = /^monitor\s*:?\s*(\d+)$/i.exec(String(t ?? '').trim());
+  return m ? `monitor:${Number(m[1])}` : null;
+}
+const wholeScreen = (t) => t === 'screen' || String(t).startsWith('monitor:');
+// One display, as the Windows helper reports it ({n, bounds, primary, front, cursor}), in a few words.
+export function describeMonitor(m, count) {
+  const [, , w, h] = m.bounds ?? [];
+  const where = count > 1 ? (m.n === 1 ? 'leftmost' : m.n === count ? 'rightmost' : 'middle') : '';
+  const notes = [where, m.primary ? 'main display' : '', w && h ? `${w}×${h}` : '', m.front ? 'the user is working here' : '', m.cursor ? 'mouse pointer here' : ''].filter(Boolean);
+  return `Monitor ${m.n}${notes.length ? ` (${notes.join(', ')})` : ''}`;
+}
+// Windows (the OS): windows grouped by the monitor they're on, so "my other monitor" can be found.
+function formatByMonitor(res) {
+  const mons = [...res.monitors].sort((a, b) => a.n - b.n);
+  const groups = new Map(mons.map((m) => [m.n, []]));
+  for (const w of res.windows ?? []) (groups.get(w.monitor) ?? groups.get(mons[0].n)).push(w);
+  const out = [];
+  for (const m of mons) {
+    out.push(`${describeMonitor(m, mons.length)}:`);
+    const list = groups.get(m.n);
+    if (!list.length) out.push('  (no windows)');
+    for (const w of list) out.push(`  window:${w.id}  ${w.app}${w.title ? ` — ${w.title}` : ''}${w.frontApp ? '  (frontmost app)' : ''}`);
+  }
+  if (mons.length > 1) out.push("Another monitor than the one the user is working on: use its window:<id> as the target (read_window, act_in_app, draw, take_screenshot) so the user's own window isn't used, or take_screenshot target 'monitor:N' to see a whole monitor.");
+  return out.join('\n');
+}
 // read_window and act_in_app output: visible controls first, then up to 15 scrolled out of view.
 // Windows grouped by workspace, as the Linux helper reports them: the current one marked, fullscreen and floating
 // state, and the frontmost app. Exported for the desktop snapshot in the sidecar.
 export function formatWindows(res) {
+  if (Array.isArray(res?.monitors) && res.monitors.length && !(res.windows ?? []).some((w) => w.workspace != null)) return formatByMonitor(res);
   const ws = res?.activeWorkspace;
   const groups = new Map();
   for (const w of res?.windows ?? []) {
@@ -426,7 +455,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
 
   // The helper's screenshot: one window or app (even behind others), or the screen; shrunk by the helper itself.
   async function handsShot(file, t) {
-    const spec = t === 'screen' || t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
+    const spec = monitorTarget(t) ?? (t === 'screen' || t === 'front' || t.startsWith('window:') ? t : `app:${t}`);
     // Shot straight away, with nothing played on screen (the Roamie only shows a "looking" tag).
     // 1568 px is Claude's own cap; a bigger image gets shrunk again and its coordinates drift. The helper shrinks it
     // itself and says the final size; an older helper doesn't, so sips does it here.
@@ -440,7 +469,10 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     // The model's way of pointing (pixels or a 0–1000 grid), read once per screenshot: the model can change between requests.
     const scale = pointScale();
     lastShot = !size || !bounds ? null : shotFits(area, ...size) ? { ...shotMap(area, ...size, scale), bounds, win: res.window?.id ?? null, turn } : { unmapped: true, turn };
-    const what = res.window ? `the ${res.window.app} window${res.window.title ? ` "${res.window.title}"` : ''}` : 'the whole screen';
+    const what = res.window ? `the ${res.window.app} window${res.window.title ? ` "${res.window.title}"` : ''}`
+      : res.what === 'monitor' ? `monitor ${res.monitor}`
+        : res.monitors > 1 ? `the main display only, monitor ${res.monitor} of ${res.monitors} (for another monitor: take_screenshot target 'monitor:N'; list_windows says which is which)`
+          : 'the whole screen';
     const dims = lastShot?.unmapped ? ` (it doesn't line up with the window on screen, so don't point or click by its pixels; use visible words)` : size ? shotUnits(...size, scale) : '';
     return { content: [{ type: 'text', text: `Screenshot of ${what}${dims}.` }, await imageBlock(file, 'image/jpeg')] };
   }
@@ -641,7 +673,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       // A box guessed from screenshot pixels, fitted to what's really drawn there. The guesses of one beat come
       // together (its marks are found at once), so they go to the helper in one call.
       refine(rect) {
-        if (!CAN_RUN || spec === 'screen' && !lastShot) return Promise.resolve(null);
+        if (!CAN_RUN || wholeScreen(spec) && !lastShot) return Promise.resolve(null);
         return new Promise((resolve) => {
           fitQueue ??= { list: [] };
           fitQueue.list.push({ rect, resolve });
@@ -655,7 +687,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       },
       // The controls on screen now (once per segment), for loops drawn from screenshot pixels to snap to.
       async snap(rect) {
-        if (!CAN_RUN || spec === 'screen') return null;
+        if (!CAN_RUN || wholeScreen(spec)) return null;
         controls ??= hands('ui', spec, 'controls').then((r) => (r.controls ?? []).filter((c) => !c.offscreen && c.bounds).map((c) => c.bounds), () => []);
         return snapRect(rect, await controls);
       },
@@ -707,7 +739,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       else if (m.kind === 'handoff') onHandoff(m.task || m.text || m.label || 'a task');
       else if (m.kind === 'type') {
         if (!CAN_RUN) throw new Error('Typing into apps needs the Roamies app.');
-        const src = m.at.src, app = t === 'front' || t === 'screen' ? {} : { app: t };
+        const src = m.at.src, app = t === 'front' || wholeScreen(t) ? {} : t.startsWith('window:') ? { window: Number(t.slice(7)) } : { app: t };
         const steps = src.text != null ? [{ do: 'fill', field: src.text, text: m.text }]
           : src.id != null ? [{ do: 'click', id: m.at.live }, { do: 'type', text: m.text }]
             : [{ do: 'click_at', x: m.at.rect[0] + m.at.rect[2] / 2, y: m.at.rect[1] + m.at.rect[3] / 2, global: true }, { do: 'type', text: m.text }];
@@ -723,7 +755,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     // Labels on a picture the model hasn't seen would be guesses: it looks first (see_photo), then draws.
     const unseen = photos.unseen(args.beats);
     if (unseen) throw new Error(unseen);
-    const t = String(args.target || 'front'), spec = t === 'front' ? 'front' : t === 'screen' ? 'screen' : `app:${t}`;
+    const t = monitorTarget(args.target) ?? String(args.target || 'front'), spec = t === 'front' || t === 'screen' || t.startsWith('monitor:') || t.startsWith('window:') ? t : `app:${t}`;
     const id = ctx.toolCallId, edits = args.edit ?? [], notes = [], said = [];
     // Clicks and hovers in other apps can't be seen here (Wayland): the beats play one after another instead.
     const beats = (args.beats ?? []).map((b) => (POINTER_OK || !b.wait ? b : { ...b, wait: undefined }));
@@ -861,7 +893,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   const tools = [
     {
       name: 'take_screenshot',
-      description: "Look at the screen, only for what words can't show (images, layout, colours). target: 'front' (the window they're in: the default for 'this' or 'here'), an app name ('browser', 'Figma'; works behind other windows), 'window:<id>' from list_windows, or 'screen' (only when it must be everything).",
+      description: "Look at the screen, only for what words can't show (images, layout, colours). target: 'front' (the window they're in: the default for 'this' or 'here'), an app name ('browser', 'Figma'; works behind other windows), 'window:<id>' from list_windows, or 'screen' (the main display only, when it must be everything there). Several monitors: 'monitor:N' for one whole monitor (list_windows shows which monitor each window is on and which one the user is working on); when they ask about their other monitor, look there, not at 'front'.",
       parameters: z.object({ target: z.string().optional() }), execute: screenshot,
     },
     {
@@ -888,7 +920,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     // The hands helper's tools: on macOS always (they explain what's missing), elsewhere when the helper is there.
     ...(HANDS_OK ? [
       {
-        name: 'list_windows', description: 'List every open app window grouped by workspace, with the current workspace, fullscreen and floating state, and the frontmost app.',
+        name: 'list_windows', description: process.platform === 'win32' ? 'List every open app window grouped by monitor: which monitor the user is working on, where the mouse pointer is, and each window\'s id. Use it when they mention another monitor or screen.' : 'List every open app window grouped by workspace, with the current workspace, fullscreen and floating state, and the frontmost app.',
         parameters: z.object({}),
         execute: async () => formatWindows(await hands('windows')),
       },
@@ -1056,7 +1088,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       name: 'draw',
       description: `Draw on the user's screen while you talk: your Roamie becomes a cursor and draws each beat's marks while its line is spoken and captioned. One call holds a whole explanation or walkthrough; up to 12 beats, 40 marks each.
 beats [{say, marks, wait?}]: say is one line under 20 words, and your reply after draw never repeats or rephrases it (no restating the steps). 1 to 4 marks a beat, in the order you mention them. A mark is a kind plus that kind's fields below.
-Places (at, to, tie), best first: {text}: exact words on screen, in any text, image or canvas, even one character (case-sensitive); it scrolls there, target 'screen' searches every app, every: true marks each place it appears, within {x, y, w, h} keeps to one area. {id} from read_window, for controls without words. {x, y, w, h}: a thing's centre and size in pixels of your latest screenshot, for icons and shapes (a close guess is fitted to what's there).
+Places (at, to, tie), best first: {text}: exact words on screen, in any text, image or canvas, even one character (case-sensitive); it scrolls there, target 'screen' searches every app, 'monitor:N' every app on that monitor, every: true marks each place it appears, within {x, y, w, h} keeps to one area. {id} from read_window, for controls without words. {x, y, w, h}: a thing's centre and size in pixels of your latest screenshot, for icons and shapes (a close guess is fitted to what's there).
 Screen: target (a control to click), ring (one thing to notice; r: corner radius), point (a small spot or icon), frame (a region), underline or strike (key or outdated words), check, cross, num (step order), label (text beside something; any mark takes label), connect (at → to; flow: true runs moving dots), trace (points: an odd-shaped group), scroll (dir), spotlight (one thing above all, sparingly), hover (with wait 'hover'), write (text, size: big words).
 Walkthroughs ("how do I…"): a beat per step, each a labelled target with wait 'click'; the next step is found after the click.
 Cards go beside the window. Each takes title, tie (what it explains) and card_size: small for an aside, large for something to read closely, full to fill the screen; normal by default:

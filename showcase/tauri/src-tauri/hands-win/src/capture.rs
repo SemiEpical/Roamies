@@ -1,6 +1,6 @@
 // Pictures of a window (its own pixels, even under other windows) or of part of the screen, and saving them.
 use crate::logic::{fit_rect, Rect, Win};
-use crate::win::{frame_px, hwnd, primary, px_to_pt, rect_to_px, window_rect_px};
+use crate::win::{frame_px, hwnd, primary, Mon, px_to_pt, rect_to_px, window_rect_px};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::RgbaImage;
@@ -99,12 +99,12 @@ pub fn grab_window(h: HWND) -> Option<(Shot, RECT)> {
     grab_screen(fr).map(|s| (s, fr))
 }
 
-/// A window's pixels and the area they cover in screen points, or the main display's when `win` is None.
-pub fn pixels_of(win: Option<&Win>) -> Option<(Shot, Rect)> {
+/// A window's pixels and the area they cover in screen points; with no window, one display's (`mon`, else the main one).
+pub fn pixels_of(win: Option<&Win>, mon: Option<&Mon>) -> Option<(Shot, Rect)> {
     match win {
         Some(w) => grab_window(hwnd(w.id)).map(|(s, r)| (s, px_to_pt(r))),
         None => {
-            let m = primary();
+            let m = mon.cloned().unwrap_or_else(primary);
             grab_screen(m.px).map(|s| (s, m.pt()))
         }
     }
@@ -137,7 +137,7 @@ pub fn save(s: &Shot, file: &str, max: Option<u32>, quality: u8) -> Result<[u32;
 /// Boxes guessed from a screenshot (screen points) fitted to what's really drawn there; None where nothing clear is.
 /// With a window: its own pixels, as its screenshot showed them; else the screen around each guess.
 pub fn refine(boxes: &[Vec<f64>], win: Option<&Win>) -> Vec<Option<Rect>> {
-    let shown = win.and_then(|w| pixels_of(Some(w)));
+    let shown = win.and_then(|w| pixels_of(Some(w), None));
     boxes
         .iter()
         .map(|b| {

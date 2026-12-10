@@ -9,7 +9,7 @@ use std::time::Duration;
 use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, TRUE};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
@@ -20,7 +20,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
+    BringWindowToTop, GetCursorPos, EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE, WS_EX_TOOLWINDOW,
 };
 
@@ -32,6 +32,7 @@ pub fn hwnd(id: i64) -> HWND {
 // Screen points here are physical pixels divided by the scale of the monitor they're on: the units the overlays use
 // (an overlay's origin is its monitor's position ÷ that monitor's scale, see safe_js in src/main.rs).
 
+#[derive(Clone)]
 pub struct Mon {
     pub px: RECT,
     pub scale: f64,
@@ -67,6 +68,53 @@ pub fn monitors() -> Vec<Mon> {
 
 pub fn primary() -> Mon {
     monitors().into_iter().find(|m| m.primary).unwrap_or(Mon { px: RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, scale: 1.0, primary: true })
+}
+
+/// Every display, numbered from 1 left to right (then top to bottom): the numbers "monitor:N" targets use.
+pub fn monitors_ordered() -> Vec<Mon> {
+    let mut ms = monitors();
+    ms.sort_by_key(|m| (m.px.left, m.px.top));
+    ms
+}
+
+fn monitor_no(h: HMONITOR) -> usize {
+    let Some(m) = mon_info(h) else { return 1 };
+    monitors_ordered().iter().position(|o| o.px == m.px).map_or(1, |i| i + 1)
+}
+
+/// The number of the monitor most of a window is on.
+pub fn monitor_of_window(h: HWND) -> usize {
+    monitor_no(unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) })
+}
+
+/// The number of the monitor the mouse pointer is on.
+pub fn monitor_of_cursor() -> usize {
+    let mut p = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut p) };
+    monitor_no(unsafe { MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST) })
+}
+
+/// "monitor:N" to that display and its number.
+pub fn parse_monitor(target: &str) -> Option<(usize, Mon)> {
+    let n: usize = target.strip_prefix("monitor:")?.trim().parse().ok()?;
+    monitors_ordered().into_iter().nth(n.checked_sub(1)?).map(|m| (n, m))
+}
+
+/// The displays, for the sidecar: where each is, which is the main one, and which the user is on (the app in
+/// front, and the mouse pointer: often the same one, not always).
+pub fn monitors_info() -> Value {
+    let ms = monitors_ordered();
+    let front = resolve_front_only().map(|w| monitor_of_window(hwnd(w.id)));
+    let cursor = monitor_of_cursor();
+    let list: Vec<Value> = ms
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let n = i + 1;
+            json!({ "n": n, "bounds": m.pt().ints(), "scale": m.scale, "primary": m.primary, "front": front == Some(n), "cursor": cursor == n })
+        })
+        .collect();
+    Value::Array(list)
 }
 
 pub fn scale_at_px(x: i32, y: i32) -> f64 {
@@ -359,11 +407,18 @@ pub fn front_hands_off() -> Option<&'static str> {
 }
 
 pub fn win_info(w: &Win) -> Value {
-    json!({ "id": w.id, "app": w.app, "title": w.title, "bounds": w.r.ints() })
+    json!({ "id": w.id, "app": w.app, "title": w.title, "bounds": w.r.ints(), "monitor": monitor_of_window(hwnd(w.id)) })
 }
 
 pub fn no_window(target: &str) -> String {
     format!("No matching window is open{}.", target.strip_prefix("app:").map(|n| format!(" for {n}")).unwrap_or_default())
+}
+
+/// The frontmost app's main window (never Roamies), without falling back to some other window.
+fn resolve_front_only() -> Option<Win> {
+    let pid = front_pid()?;
+    let mine: Vec<Win> = windows().into_iter().filter(|w| w.pid == pid).collect();
+    main_window(&mine).cloned()
 }
 
 /// A target to a window. "front" = the frontmost app that isn't Roamies.

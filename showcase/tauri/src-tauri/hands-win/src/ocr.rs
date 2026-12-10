@@ -1,7 +1,8 @@
-// Text read off a window (or the main display) with Windows' own OCR, with the box of each match: words anywhere,
+// Text read off a window (or a whole display) with Windows' own OCR, with the box of each match: words anywhere,
 // inside paragraphs, images and canvases too, and single characters (case-sensitive), top to bottom.
 use crate::capture::{pixels_of, Shot};
 use crate::logic::{fit_rect, ocr_matches, Rect, Win};
+use crate::win::Mon;
 use image::imageops::FilterType;
 use image::RgbaImage;
 use serde_json::{json, Value};
@@ -21,9 +22,9 @@ fn bitmap(s: &Shot) -> windows::core::Result<SoftwareBitmap> {
     SoftwareBitmap::CreateCopyFromBuffer(&wr.DetachBuffer()?, BitmapPixelFormat::Bgra8, s.w as i32, s.h as i32)
 }
 
-pub fn ocr_find(win: Option<&Win>, needle: &str, all: bool) -> Result<Vec<Value>, String> {
+pub fn ocr_find(win: Option<&Win>, mon: Option<&Mon>, needle: &str, all: bool) -> Result<Vec<Value>, String> {
     let q = needle.trim();
-    let Some((shot, area)) = pixels_of(win) else { return Ok(vec![]) };
+    let Some((shot, area)) = pixels_of(win, mon) else { return Ok(vec![]) };
     if q.is_empty() || area.is_empty() {
         return Ok(vec![]);
     }

@@ -787,8 +787,9 @@ function anim(name, args = {}) {
     // A quiet "looking" tag while it captures, no camera show on top of the screen.
     case 'take_screenshot': {
       const t = String(args.target ?? 'screen').trim();
-      const app = t === 'screen' || t === 'front' || t.startsWith('window:') ? '' : t.slice(0, 24);
-      return { tool: 'look', variant: app ? 'window' : 'screen', label: 'looking at', detail: app || 'your screen' };
+      const mon = /^monitor\s*:?\s*(\d+)$/i.exec(t);
+      const app = mon || t === 'screen' || t === 'front' || t.startsWith('window:') ? '' : t.slice(0, 24);
+      return { tool: 'look', variant: app ? 'window' : 'screen', label: 'looking at', detail: app || (mon ? `monitor ${mon[1]}` : 'your screen') };
     }
     case 'list_windows': return { tool: 'read', variant: 'many', label: 'checking', detail: 'your windows' };
     case 'desktop_snapshot': return { tool: 'read', variant: 'many', label: 'checking', detail: 'the desktop' };
