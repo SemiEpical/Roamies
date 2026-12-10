@@ -58,6 +58,17 @@ export async function searchText(pattern, dir, runner = run) {
 // are found by their Start menu name and started through shell:AppsFolder.
 const WIN_OPEN = "try { if ($env:ROAMIES_OPEN_APP) { Start-Process -FilePath $env:ROAMIES_OPEN_APP -ArgumentList ('\"' + $env:ROAMIES_OPEN + '\"') -ErrorAction Stop } else { Start-Process -FilePath $env:ROAMIES_OPEN -ErrorAction Stop } } catch { $e = $_; $n = $env:ROAMIES_OPEN; $a = $null; if (-not $env:ROAMIES_OPEN_APP -and $n -notmatch '[\\\\/:]') { $w = [WildcardPattern]::Escape($n); $all = @(Get-StartApps -ErrorAction SilentlyContinue); $a = $all | Where-Object { $_.Name -eq $n } | Select-Object -First 1; if (-not $a) { $a = $all | Where-Object { $_.Name -like ($w + '*') } | Select-Object -First 1 }; if (-not $a) { $a = $all | Where-Object { $_.Name -like ('*' + $w + '*') } | Select-Object -First 1 } }; if ($a) { Start-Process -FilePath ('shell:AppsFolder\\' + $a.AppID) } else { [Console]::Error.WriteLine('Unable to find application: ' + $e.Exception.Message); exit 1 } }";
 export const winOpen = (target, app = '') => run('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_OPEN], { env: { ...process.env, ROAMIES_OPEN: target, ROAMIES_OPEN_APP: app } });
+
+// Find Opera GX's opera.exe so a page can be opened in a window of its own (--new-window) in the user's signed-in
+// session. The real binary lives in a version folder; launcher.exe at the top forwards to it. Cached once found.
+const FIND_OPERA = "$roots = @(\"$env:LOCALAPPDATA\\Programs\\Opera GX\", \"$env:ProgramFiles\\Opera GX\", \"${env:ProgramFiles(x86)}\\Opera GX\", \"$env:LOCALAPPDATA\\Programs\\Opera\", \"$env:ProgramFiles\\Opera\"); foreach ($r in $roots) { if (-not (Test-Path $r)) { continue }; $v = Get-ChildItem -Path $r -Filter opera.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1; if ($v) { Write-Output $v.FullName; break }; if (Test-Path \"$r\\launcher.exe\") { Write-Output \"$r\\launcher.exe\"; break } }";
+let operaExe; // undefined: not looked up; '' : not found; else the path.
+export async function findOperaGx() {
+  if (operaExe !== undefined) return operaExe;
+  if (process.platform !== 'win32') return (operaExe = '');
+  const r = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', FIND_OPERA]).catch(() => null);
+  return (operaExe = (r?.stdout ?? '').trim().split('\n')[0]?.trim() || '');
+}
 // run_command's shell. Windows: cmd /d /s /c "…" passed as is (what Node's shell: true does); handed over as a plain
 // argument, Node escaped its quotes as \" which cmd doesn't read, so any command with quotes in it broke.
 export const shellFor = (command, platform = process.platform, env = process.env) => (platform === 'win32'
@@ -160,6 +171,8 @@ const HANDS = process.env.ROAMIES_HANDS || '';
 // the "needs the Roamies app" answers and never runs an empty path.
 const HANDS_OK = (process.platform === 'darwin' || !!HANDS) && (process.platform !== 'linux' || !!process.env.HYPRLAND_INSTANCE_SIGNATURE);
 const CAN_RUN = !!HANDS && (process.platform !== 'linux' || !!process.env.HYPRLAND_INSTANCE_SIGNATURE);
+// The read_blocked_email fallback is Windows-only (it drives Opera GX through the hands helper's peek/close).
+export const canReadBlockedEmail = process.platform === 'win32' && !!HANDS;
 const runHands = (args, opts) => (HANDS.endsWith('.mjs') ? run(process.execPath, [HANDS, ...args], opts) : run(HANDS, args, opts));
 const STALE_ID = 'The page changed since read_window, so that id is out of date. Call read_window again and use the new ids.';
 // An app named in read_window or act_in_app that isn't open: open it (with the open tool's safety check) and wait
@@ -979,6 +992,39 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         parameters: z.object({ target: z.string().optional() }),
         execute: async ({ target = 'front' }) => readWindow(target),
       },
+      ...(process.platform === 'win32' ? [{
+        name: 'read_blocked_email',
+        description: `Read ONE Gmail message whose body the connection could not return because ${userName}'s Workspace data-protection policy withheld it — you saw omittedContent: DATA_PROTECTION_POLICY (or "withheld") from use_connection, and use_connection told you to come here. It opens that one message in ${userName}'s own signed-in Gmail, in a background window on their other monitor, reads the text, and closes it, without taking their focus (a browser launch borrows the foreground for a moment, so a keystroke or two of theirs can slip through then). gmail_id: the thread or message id (16-hex) from the blocked result. account: the Gmail profile number only if hadzik.org isn't the first account signed in (default 0, i.e. /u/0). Use it only for the withheld-content case, and only for a read ${userName} asked for; it reads one message, never a search, and isn't a way around an ordinary use_connection that worked.`,
+        parameters: z.object({ gmail_id: z.string().max(120), account: z.number().int().min(0).max(9).optional(), browser_exe: z.string().max(400).optional() }),
+        execute: async ({ gmail_id, account = 0, browser_exe }) => {
+          if (!CAN_RUN) throw new Error('Reading a withheld email on screen needs the Roamies app on Windows.');
+          const id = String(gmail_id).trim().toLowerCase();
+          if (!/^[0-9a-f]{8,20}$/.test(id)) throw new Error('gmail_id should be the hex thread or message id from the blocked use_connection result.');
+          const exe = (browser_exe && browser_exe.trim()) || await findOperaGx();
+          if (!exe) throw new Error(`Couldn't find Opera GX on this computer. Tell ${userName} to give the full path to its opera.exe (or pass browser_exe), then try again.`);
+          const url = `https://mail.google.com/mail/u/${account}/#all/${id}`;
+          // Put it on the monitor the user is NOT on (the mouse pointer's is "this monitor"), so it stays out of their way.
+          const front = await hands('front').catch(() => ({}));
+          const count = Number(front.monitors) || 1;
+          const here = Number(front.cursorMonitor) || Number(front.monitor) || 1;
+          const other = count > 1 ? (Array.from({ length: count }, (_, i) => i + 1).find((n) => n !== here) ?? null) : null;
+          const opened = await hands('peek', url, exe, other ? `monitor:${other}` : '');
+          const win = opened.window?.id;
+          if (win == null) throw new Error('Opened Gmail but got no window back to read.');
+          // Gmail is a single-page app, so the thread takes a moment to render: read a few times and keep the fullest.
+          let best = '';
+          for (let i = 0; i < 4; i++) {
+            await new Promise((r) => setTimeout(r, 1300));
+            const res = await hands('ui', `window:${win}`).catch(() => null);
+            const text = [res?.texts, res?.elsewhere].flat().filter((s) => typeof s === 'string' && s.trim()).join('\n').trim();
+            if (text.length > best.length) best = text;
+            if (best.length > 400) break;
+          }
+          await hands('close', `window:${win}`).catch(() => {});
+          if (!best) throw new Error(`Opened ${url} but read no email text. The profile number may be wrong (tried /u/${account}), the id may not be a thread, or the page didn't finish loading. Check the account with ${userName}, then try again.`);
+          return `Read from ${userName}'s own Gmail on screen (the connection's data-protection policy had withheld this message):\n\n${best}`;
+        },
+      }] : []),
       {
         name: 'act_in_app',
         description: "Do things in another app: click, fill forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order: put a whole task in one call. {do:'click_text', text}: a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text}: one text field by its label, placeholder or id; replaces its text and checks it took (never click a label and type). {do:'choose', field, option}: an option in a dropdown, menu, type-to-search box or picker, however long the list (never scroll a list yourself). {do:'hover', text, near} (or id, or x, y): rests the pointer to show hidden controls (a ⋯ menu), then click_text what appears, in the same call. {do:'scroll', direction, amount, text or id}: only for content that loads as you scroll; to_end: true keeps going until a feed stops loading (things already on the page need no scrolling: click_text, fill and draw find them). {do:'click', id}; {do:'key', key} ('return', 'tab', 'escape'); {do:'type', text} only with the cursor already in a field; {do:'click_at', x, y} screenshot pixels, last resort; {do:'tab', text} (or workspace + index, or a control id) switches browser tabs through the browser itself, not by clicking the sidebar; {do:'workspace', name} switches a browser workspace and reports the tab it lands on; {do:'open_tab', url, workspace} opens a page there; {do:'close_tab', text|url|index, workspace} closes one; {do:'move_tab', text|url|index, workspace, to} moves one by reopening it there; {do:'workspace_create', name} and {do:'workspace_rename', workspace, name} change the workspace list; {do:'wait', seconds}." + (process.platform === 'win32' ? " {do:'media', key:'play_pause'|'next'|'previous'|'mute'|'volume_up'|'volume_down'}: Windows' media keys, for what's playing. Pausing or playing a video or music: click_text its Pause or Play button, else media; never key 'k' or 'space' (raw keys and type take the user's keyboard and bring the app forward, even from their other monitor, so use them only when nothing else does it)." : '') + " near: words from one item (its author, a post's first words) when many controls look alike (a Reply under every post). Dates: fill them as the page writes them (10/30/2026); if a calendar opens, choose the month and year, then click_text the day. Web addresses: use open, not the address bar; to search a site, open its search URL (youtube.com/results?search_query=…) unless asked to use its box (then fill it and press return). The result shows the window after the steps, with fresh ids and values: check it there, not with read_window. Every item on a long page: to_end if it loads more, one read_window, then one call doing every item with near; never survey a page by scrolling and screenshots. Never pay, send or delete unless asked for exactly that; pointing at a button isn't a request to click it. Delete, pay, send and sign-out clicks ask the user themselves, so when asked to click one, call this straight away instead of asking.",

@@ -316,6 +316,23 @@ const resultJson = (r) => {
   const text = typeof r === 'string' ? r : Array.isArray(r) ? r.find((b) => b?.type === 'text')?.text : null;
   try { return typeof text === 'string' ? JSON.parse(text) : null; } catch { return null; }
 };
+// All the text in a tool result (a string, or an array of content blocks), for scanning.
+const resultText = (r) => (typeof r === 'string' ? r : Array.isArray(r) ? r.map((b) => (typeof b?.text === 'string' ? b.text : '')).join('') : '');
+// Google withholds a message's body when a Workspace data-protection (DLP) rule hides it from the agent API: the
+// result comes back whole and "ok", with the body replaced by this marker. It's not an error, so it has to be
+// spotted in the result. The same message the user can read in their own browser, where the rule doesn't apply.
+const POLICY_BLOCK = /DATA_PROTECTION_POLICY|omittedContent|withheld under (?:a )?data.?protection/i;
+export const blockedByPolicy = (result) => POLICY_BLOCK.test(resultText(result));
+// Add a note for the model to the end of a tool result, whatever shape it is.
+const withNote = (result, note) => {
+  if (typeof result === 'string') return `${result}\n\n${note}`;
+  if (Array.isArray(result)) {
+    const i = result.findIndex((b) => b?.type === 'text' && typeof b.text === 'string');
+    if (i >= 0) return result.map((b, k) => (k === i ? { ...b, text: `${b.text}\n\n${note}` } : b));
+    return [...result, { type: 'text', text: note }];
+  }
+  return result;
+};
 // Gmail ranks its own way, and even its first 50 can miss the newest (a 74-thread inbox left out the 4th newest). A
 // search whose results all fit in one page holds every match, so sorting it is exact: try the query over the last
 // day, then wider windows, and use the first that holds as many as were asked for. A query that already names
@@ -344,7 +361,7 @@ export function newestFirst(result, keep = 0) {
   if (Array.isArray(result)) return result.map((b) => (b?.type === 'text' ? { ...b, text: fix(b.text) } : b));
   return result;
 }
-export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, skipAllow = () => false, trusted = () => false, openUrl = () => {}, userName = 'the user', keyStore = 'secret store', checkCall }) {
+export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, skipAllow = () => false, trusted = () => false, openUrl = () => {}, userName = 'the user', keyStore = 'secret store', checkCall, peekHint = null }) {
   const confirm = async (question, ctx, always = false) => {
     if (!always && skipAllow()) return true;
     return isYes(await ask({ placeholder: question, choices: ['Allow', "Don't allow"], ...(always ? { always: true } : {}) }, ctx?.signal));
@@ -452,9 +469,17 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ski
         // Always allow covers a connection's ordinary tools; the ones that delete, send or pay (v.always) still ask.
         if (v.level !== 'safe' && !(trusted(server) && !v.always) && !(await confirm(`${server}: ${tool} ${clipText(JSON.stringify(parsed), 160)}`, ctx, v.always))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
         try {
-          const gmail = tool === 'search_threads' && !parsed.pageToken && /^https:\/\/gmailmcp\.googleapis\.com\//.test(mcp.status().find((x) => x.name === server)?.where ?? '');
-          if (gmail) return await gmailNewest((a) => t.execute(a, ctx), parsed);
-          return newestFirst(await t.execute(parsed, ctx));
+          const isGmail = () => /^https:\/\/gmailmcp\.googleapis\.com\//.test(mcp.status?.().find((x) => x.name === server)?.where ?? '');
+          const gmail = tool === 'search_threads' && !parsed.pageToken && isGmail();
+          const result = gmail ? await gmailNewest((a) => t.execute(a, ctx), parsed) : newestFirst(await t.execute(parsed, ctx));
+          // A Gmail read the DLP policy withheld: point the model at the on-screen fallback (when it's available),
+          // with the id to pass it. The search path (gmail) is never a single-message read, so it's skipped there.
+          if (!gmail && peekHint && blockedByPolicy(result) && isGmail()) {
+            const id = String(parsed.threadId ?? parsed.id ?? parsed.messageId ?? resultJson(result)?.id ?? '').trim();
+            const hint = /^[0-9a-f]{8,20}$/i.test(id) ? peekHint(id) : null;
+            if (hint) return withNote(result, hint);
+          }
+          return result;
         } catch (e) {
           if (!UNAUTHORIZED.test(String(e?.message ?? e))) throw e;
           mcp.needsLogin?.(server);

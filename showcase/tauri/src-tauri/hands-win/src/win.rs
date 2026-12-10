@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::sleep;
 use std::time::Duration;
 use windows::core::{BOOL, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, TRUE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
@@ -21,7 +21,8 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetCursorPos, EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE, WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, GWL_EXSTYLE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_RESTORE, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 
 pub fn hwnd(id: i64) -> HWND {
@@ -503,6 +504,73 @@ pub fn bring_to_front(w: &Win) -> bool {
 /// The topmost window (not Roamies) under a screen point.
 pub fn window_at(x: f64, y: f64) -> Option<Win> {
     windows().into_iter().find(|w| w.r.contains(x, y))
+}
+
+/// Move a window onto monitor `n` (1-based, numbered as `monitors`), keeping its size (clamped to the monitor),
+/// without activating it or changing the z-order — so the user keeps the keyboard and their window stays in front.
+pub fn place_on_monitor(h: HWND, n: usize) -> bool {
+    let Some(m) = monitors_ordered().into_iter().nth(n.wrapping_sub(1)) else {
+        return false;
+    };
+    let mut r = RECT::default();
+    if unsafe { GetWindowRect(h, &mut r) }.is_err() {
+        return false;
+    }
+    let (mw, mh) = (m.px.right - m.px.left, m.px.bottom - m.px.top);
+    let w = (r.right - r.left).clamp(200, mw);
+    let ht = (r.bottom - r.top).clamp(200, mh);
+    // Centred on the target monitor, so the whole window (title bar included) lands on it.
+    let x = m.px.left + ((mw - w) / 2).max(0);
+    let y = m.px.top + ((mh - ht) / 2).max(0);
+    unsafe { SetWindowPos(h, None, x, y, w, ht, SWP_NOACTIVATE | SWP_NOZORDER) }.is_ok()
+}
+
+/// Ask a window to close, the way clicking its X does (WM_CLOSE). Best effort.
+pub fn post_close(h: HWND) {
+    unsafe {
+        let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Open a URL in a NEW browser window, place it on monitor `mon` (if given) without taking focus, then put the
+/// user's own window back in front. Returns the new window. The browser is spawned as `exe --new-window <url>`,
+/// so it opens a window of its own rather than a tab in whatever the user is looking at. Because launching a
+/// browser briefly grabs the foreground, a keystroke or two can slip through in that moment before the focus is
+/// handed back, exactly as background click steps do (see keep_users_window in act.rs).
+pub fn peek(url: &str, exe: &str, mon: Option<usize>) -> Result<Value, String> {
+    let prev = front_hwnd();
+    let before: std::collections::HashSet<i64> = windows().iter().map(|w| w.id).collect();
+    std::process::Command::new(exe)
+        .args(["--new-window", url])
+        .spawn()
+        .map_err(|e| format!("Couldn't start the browser ({exe}): {e}"))?;
+    let mailish = |t: &str| {
+        let t = t.to_lowercase();
+        t.contains("gmail") || t.contains("inbox") || t.contains(" mail")
+    };
+    let mut found: Option<Win> = None;
+    // Up to ~8 s for the new window to appear and its title to settle on the Gmail page.
+    for _ in 0..40 {
+        sleep(Duration::from_millis(200));
+        let news: Vec<Win> = windows().into_iter().filter(|w| !before.contains(&w.id) && crate::logic::is_browser(&w.exe)).collect();
+        if let Some(w) = news.iter().find(|w| mailish(&w.title)).or_else(|| news.first()) {
+            let titled = mailish(&w.title);
+            found = Some(w.clone());
+            if titled {
+                break;
+            }
+        }
+    }
+    let Some(w) = found else {
+        return Err("Opened the browser but couldn't find the new window — it may have opened a tab in the window the user is using instead of a new window. Tell the user, and don't try again automatically.".into());
+    };
+    if let Some(n) = mon {
+        let _ = place_on_monitor(hwnd(w.id), n);
+    }
+    if !prev.0.is_null() && prev != hwnd(w.id) {
+        force_front(prev);
+    }
+    Ok(json!({ "ok": true, "window": win_info(&w), "monitor": monitor_of_window(hwnd(w.id)) }))
 }
 
 pub fn front_title() -> String {

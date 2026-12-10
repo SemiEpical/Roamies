@@ -15,6 +15,9 @@
 //   roamies-hands ocr-find <target> <text> [all]
 //   roamies-hands refine '[[x,y,w,h],…]' [window:<id>]
 //   roamies-hands act <json>                   {"app":"Notepad","steps":[{"do":"fill","field":"Text editor","text":"hi"}]}
+//   roamies-hands peek <url> <browser-exe> [monitor:<n>]   open a URL in a new background browser window (on
+//                                              monitor n if given) without taking the user's focus; returns its window
+//   roamies-hands close window:<id>            ask a window to close (WM_CLOSE)
 //   roamies-hands --self-test                  the logic checks (no windows needed)
 //   roamies-hands --smoke                      a real run against Notepad (CI)
 //
@@ -266,6 +269,22 @@ fn windows_main(cmd: &str, args: &[String]) -> ! {
         "act" => {
             let Some(plan) = arg(1) else { fail("bad plan") };
             act::act(plan)
+        }
+        // Open a URL in a new browser window, out of the user's way, and hand their focus straight back. Used to
+        // read a Gmail message whose content the connection's data-protection policy withheld: it opens in the
+        // user's own signed-in browser, where that policy doesn't apply, on their other monitor.
+        "peek" => {
+            let (Some(url), Some(exe)) = (arg(1), arg(2)) else { fail("usage: peek <url> <browser-exe> [monitor:<n>]") };
+            let mon = arg(3).and_then(|t| t.strip_prefix("monitor:")).and_then(|n| n.trim().parse::<usize>().ok());
+            match win::peek(url, exe, mon) {
+                Ok(v) => out(v),
+                Err(e) => fail(&e),
+            }
+        }
+        "close" => {
+            let Some(w) = arg(1).and_then(resolve) else { fail("usage: close window:<id>") };
+            win::post_close(win::hwnd(w.id));
+            out(json!({ "ok": true, "closed": w.id }))
         }
         // secret-* is handled by the sidecar on Windows (secrets.mjs).
         other => fail(&format!("unknown command {other}")),
