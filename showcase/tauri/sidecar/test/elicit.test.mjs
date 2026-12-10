@@ -95,6 +95,8 @@ const google = {
   await use.execute({ server: 'other', tool: 'search_threads', args: '{"pageSize":2}' });
   assert.deepEqual(sent[2], { pageSize: 2 });
 }
+// "Latest" questions search afresh instead of reusing ids from earlier in the chat.
+assert.match(createMcpTools({ mcp: {}, ask: async () => null, isYes, checkCall: checkMcpCall }).find((t) => t.name === 'use_connection').description, /search again every time, even if you searched earlier in the chat/);
 // End to end: gg's client, as Roamies makes it, against a server that answers tools/call like Google's /mcp/v1:
 // "input_required" with an approval_choice form, then the result once the call comes back with the answer.
 const seen = [];
