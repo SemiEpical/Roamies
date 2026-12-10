@@ -26,6 +26,18 @@ const google = {
   assert.deepEqual(q.answer(true), { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
   assert.deepEqual(q.answer(false), { action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
 }
+// Always allow on the Connections page: the server's standing approval, still behind a button.
+{
+  const q = approvalAsk(google, true);
+  assert.deepEqual(q.choices, ['Always allow this tool', "Don't allow"]);
+  assert.deepEqual(q.answer(true), { action: 'accept', content: { approval_choice: 'ALLOW_TOOL_ALWAYS' } });
+  const onceOnly = { ...google, requestedSchema: { properties: { approval_choice: { enum: ['ALLOW_ONCE', 'DENY_ONCE'], enumNames: ['Allow once', "Don't allow"] } } } };
+  assert.deepEqual(approvalAsk(onceOnly, true).answer(true), { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  const asked = [];
+  const e = createElicit({ ask: async (o) => { asked.push(o); return 'yes'; }, isYes, always: (s) => s === 'gmail' });
+  assert.deepEqual(await e(google), { action: 'accept', content: { approval_choice: 'ALLOW_TOOL_ALWAYS' } });
+  assert.deepEqual(await e({ ...google, server: 'other' }), { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+}
 // Other shapes: a yes/no field, choices with titles, no "no" choice (decline), and what can't be asked with two buttons.
 {
   const b = approvalAsk({ server: 's', message: 'Go?', requestedSchema: { properties: { ok: { type: 'boolean' } } } });

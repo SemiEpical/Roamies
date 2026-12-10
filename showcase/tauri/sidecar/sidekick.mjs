@@ -710,7 +710,11 @@ tools.push(...agents.tools);
 // first time one is needed (or a moment after launch, when some are saved).
 // onElicit: a server's own "Allow once / Don't allow" mid-call (Google asks before reading most mail) shows as the
 // input bubble's buttons.
-const mcp = createMcp({ secrets, log: (kind, data) => logLine(kind, data), onElicit: createElicit({ ask, isYes, log: (kind, data) => logLine(kind, data) }) });
+const mcp = createMcp({ secrets, log: (kind, data) => logLine(kind, data), onElicit: createElicit({
+  ask, isYes, log: (kind, data) => logLine(kind, data),
+  // Always allow on the Connections page: Allow becomes the server's own "Always allow this tool", so it asks once per tool.
+  always: (server) => !!config.mcpTrustAll || config.mcpTrust?.[server] === 'always',
+}) });
 tools.push(...createMcpTools({
   mcp, ask, isYes, userName, checkCall: checkMcpCall, openUrl: (u) => openUrl(u),
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,

@@ -232,13 +232,14 @@ async function defaultManager(opts = {}) {
 // ---------- a server asking mid-call (MCP form elicitation) ----------
 // Google's Workspace servers ask before reading mail from outside the account's organization (every sender, for a
 // gmail.com account) or sending: { message, requestedSchema: { properties: { approval_choice: { enum, enumNames } } } }.
-// The input bubble has two buttons, so a question with one choice field becomes Allow / Don't allow, and Allow picks
-// the "once" choice: a standing approval is for Google's own settings, not a button pressed in passing.
+// The input bubble has two buttons, so a question with one choice field becomes Allow / Don't allow. Allow picks
+// the "once" choice, unless the connection is set to Always allow on the Connections page (always): then it picks the
+// server's own standing approval ("Always allow this tool"), which the server remembers, so it stops asking.
 // Anything else (free text, several fields) is declined, so the call fails with the server's own explanation.
 const DENY = /^(deny|decline|reject|no|don'?t|do not|never|cancel)/i;
 const plain = (md) => String(md ?? '').replace(/\*{1,2}|__|`/g, '').replace(/^#+\s*/gm, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\n{2,}/g, '\n').trim();
 /** { question, choices, answer(yes) → ElicitResult } for the input bubble, or null when it can't be asked as yes/no. */
-export function approvalAsk({ server, message, requestedSchema }) {
+export function approvalAsk({ server, message, requestedSchema }, always = false) {
   const props = Object.entries(requestedSchema?.properties ?? {});
   if (props.length !== 1) return null;
   const [key, field] = props[0];
@@ -253,7 +254,8 @@ export function approvalAsk({ server, message, requestedSchema }) {
   const labels = Array.isArray(field.enumNames) ? field.enumNames.map(String)
     : Array.isArray(field?.oneOf) ? field.oneOf.map((o) => String(o?.title ?? o?.const)) : values;
   const label = (v) => labels[values.indexOf(v)] ?? v;
-  const yesV = values.find((v) => /^allow_once$/i.test(v)) ?? values.find((v) => /once/i.test(v) && !DENY.test(v) && !DENY.test(label(v)))
+  const standing = always ? values.find((v) => /^allow_tool_always$/i.test(v)) : undefined;
+  const yesV = standing ?? values.find((v) => /^allow_once$/i.test(v)) ?? values.find((v) => /once/i.test(v) && !DENY.test(v) && !DENY.test(label(v)))
     ?? values.find((v) => !DENY.test(v) && !DENY.test(label(v)));
   const noV = values.find((v) => /^deny_once$/i.test(v)) ?? values.find((v) => DENY.test(v) || DENY.test(label(v)));
   if (yesV == null) return null;
@@ -264,9 +266,9 @@ export function approvalAsk({ server, message, requestedSchema }) {
 }
 
 /** onElicit for createMcp: asks with the input bubble; unanswered for five minutes counts as a no. */
-export function createElicit({ ask, isYes, log = () => {}, timeoutMs = 5 * 60_000 }) {
+export function createElicit({ ask, isYes, always = () => false, log = () => {}, timeoutMs = 5 * 60_000 }) {
   return async (req) => {
-    const q = approvalAsk(req);
+    const q = approvalAsk(req, !!always(req?.server));
     if (!q) { log('mcp_elicit_unsupported', { server: req?.server }); return { action: 'decline' }; }
     const stop = new AbortController(), timer = setTimeout(() => stop.abort(), timeoutMs);
     const reply = await ask({ placeholder: q.question, choices: q.choices }, stop.signal).catch(() => null).finally(() => clearTimeout(timer));
