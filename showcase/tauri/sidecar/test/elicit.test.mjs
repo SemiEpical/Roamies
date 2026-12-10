@@ -1,0 +1,94 @@
+// A server asking mid-call (MCP form elicitation), the way Google's Workspace servers ask before reading mail:
+// the question becomes the input bubble's Allow / Don't allow, and the answer goes back as the server's own choice.
+// The last part runs gg's real MCP client against a local server that answers like Google's. Run: npm test
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'roamies-elicit-test-'));
+process.env.HOME = TMP; process.env.USERPROFILE = TMP; delete process.env.ROAMIES_DATA_DIR;
+process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
+const { approvalAsk, createElicit, createMcp } = await import('../mcp.mjs');
+const { isYes } = await import('../safety.mjs');
+
+const google = {
+  server: 'gmail',
+  message: '## Read email\n**From:** *bob@example.com*\n\nAllow [Roamies](https://example.com) to read it?',
+  requestedSchema: { type: 'object', properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'], enumNames: ['Allow once', 'Always allow this tool', "Don't allow"] } }, required: ['approval_choice'] },
+};
+
+// Google's choices: Allow picks "once", never a standing approval; Don't allow sends Google's own no.
+{
+  const q = approvalAsk(google);
+  assert.deepEqual(q.choices, ['Allow once', "Don't allow"]);
+  assert.equal(q.question, 'gmail: Read email\nFrom: bob@example.com\nAllow Roamies to read it?');
+  assert.deepEqual(q.answer(true), { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  assert.deepEqual(q.answer(false), { action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+}
+// Other shapes: a yes/no field, choices with titles, no "no" choice (decline), and what can't be asked with two buttons.
+{
+  const b = approvalAsk({ server: 's', message: 'Go?', requestedSchema: { properties: { ok: { type: 'boolean' } } } });
+  assert.deepEqual(b.answer(true), { action: 'accept', content: { ok: true } });
+  assert.deepEqual(b.answer(false), { action: 'accept', content: { ok: false } });
+  const t = approvalAsk({ server: 's', message: 'Go?', requestedSchema: { properties: { c: { type: 'string', oneOf: [{ const: 'go', title: 'Go ahead' }, { const: 'stop', title: "Don't" }] } } } });
+  assert.deepEqual(t.choices, ['Go ahead', "Don't"]);
+  assert.deepEqual(t.answer(false), { action: 'accept', content: { c: 'stop' } });
+  const y = approvalAsk({ server: 's', message: 'Go?', requestedSchema: { properties: { c: { enum: ['yes'] } } } });
+  assert.deepEqual(y.answer(false), { action: 'decline' });
+  assert.equal(approvalAsk({ server: 's', message: 'Name?', requestedSchema: { properties: { name: { type: 'string' } } } }), null);
+  assert.equal(approvalAsk({ server: 's', message: 'Two', requestedSchema: { properties: { a: { type: 'boolean' }, b: { type: 'boolean' } } } }), null);
+}
+// createElicit: asks with buttons, declines what it can't ask, and an unanswered question is cancelled.
+{
+  const asked = [];
+  const yes = createElicit({ ask: async (o) => { asked.push(o); return 'yes'; }, isYes });
+  assert.deepEqual(await yes(google), { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } });
+  assert.deepEqual(asked[0].choices, ['Allow once', "Don't allow"]);
+  const no = createElicit({ ask: async () => null, isYes });
+  assert.deepEqual(await no(google), { action: 'accept', content: { approval_choice: 'DENY_ONCE' } });
+  assert.deepEqual(await no({ server: 's', message: 'Name?', requestedSchema: { properties: { name: { type: 'string' } } } }), { action: 'decline' });
+  const slow = createElicit({ ask: (o, signal) => new Promise((r) => signal.addEventListener('abort', () => r(null))), isYes, timeoutMs: 20 });
+  assert.deepEqual(await slow(google), { action: 'cancel' });
+}
+
+// End to end: gg's client, as Roamies makes it, against a server that answers tools/call like Google's /mcp/v1:
+// "input_required" with an approval_choice form, then the result once the call comes back with the answer.
+const seen = [];
+const srv = http.createServer(async (req, res) => {
+  let body = ''; for await (const c of req) body += c;
+  if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+  const m = JSON.parse(body);
+  if (m.id === undefined) { res.writeHead(202).end(); return; }
+  const reply = (o) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, ...o })); };
+  const modern = !!m.params?._meta?.['io.modelcontextprotocol/protocolVersion'];
+  if (m.method === 'server/discover') return reply({ result: { supportedVersions: ['2026-07-28'], capabilities: { tools: {} }, serverInfo: { name: 'fake-google', version: '1' }, resultType: 'complete' } });
+  if (m.method === 'tools/list') return reply({ result: { tools: [{ name: 'get_message', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }], resultType: 'complete', ttlMs: 0, cacheScope: 'private' } });
+  if (m.method === 'tools/call') {
+    seen.push({ modern, form: !!m.params._meta['io.modelcontextprotocol/clientCapabilities']?.elicitation?.form, choice: m.params.inputResponses?.approval_choice, state: m.params.requestState });
+    const choice = m.params.inputResponses?.approval_choice?.content?.approval_choice;
+    if (!choice) return reply({ result: { resultType: 'input_required', requestState: 'state-1', inputRequests: { approval_choice: { method: 'elicitation/create', params: { mode: 'form', message: google.message, requestedSchema: google.requestedSchema } } } } });
+    if (choice === 'DENY_ONCE') return reply({ result: { resultType: 'complete', isError: true, content: [{ type: 'text', text: 'UserDeniedAction' }] } });
+    return reply({ result: { resultType: 'complete', content: [{ type: 'text', text: 'Hi, it is Bob.' }] } });
+  }
+  reply({ error: { code: -32601, message: 'Method not found' } });
+});
+await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+const url = `http://127.0.0.1:${srv.address().port}/mcp/v1`;
+for (const [answer, expect] of [['yes', /Hi, it is Bob\./], [null, /UserDeniedAction/]]) {
+  const asked = [];
+  const kept = new Map();
+  const secrets = { get: async (k) => kept.get(k) ?? null, set: async (k, v) => { kept.set(k, v); }, delete: async (k) => { kept.delete(k); } };
+  const mcp = createMcp({ file: path.join(TMP, `mcp-${answer}.json`), secrets, paths: {}, onElicit: createElicit({ ask: async (o) => { asked.push(o); return answer; }, isYes }) });
+  await mcp.add({ name: 'gmail', url });
+  const t = await mcp.tool('gmail', 'get_message');
+  let out;
+  try { out = JSON.stringify(await t.execute({})); } catch (e) { out = e.message; }
+  assert.match(out, expect);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(asked[0].choices, ['Allow once', "Don't allow"]);
+  await mcp.dispose();
+}
+assert.deepEqual(seen.map((s) => [s.modern, s.form, s.state ?? null]), [[true, true, null], [true, true, 'state-1'], [true, true, null], [true, true, 'state-1']]);
+srv.close();
+console.log('elicit ok');

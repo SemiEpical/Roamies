@@ -63,7 +63,7 @@ import { activityLogs, buildReport, redact, reportDir, reportName, reveal, run, 
 import { detailsText, explain } from './errors.mjs';
 import { aboutRoamies } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
-import { createMcp, createMcpTools } from './mcp.mjs';
+import { createElicit, createMcp, createMcpTools } from './mcp.mjs';
 import { deleteSkill, listSkills, readSkill, saveSkill, skillIndex } from './skills.mjs';
 import { getJob, jobBrief, jobsText, listJobs, markRun, nextJobDue, removeJob, takeDueJobs, updateJob } from './jobs.mjs';
 import { lookLine, lookSeen } from './looknote.mjs';
@@ -708,7 +708,9 @@ const agents = createAgents({
 tools.push(...agents.tools);
 // Connections (mcp.mjs): apps and services through their MCP servers, added only by asking the Roamie. Connected the
 // first time one is needed (or a moment after launch, when some are saved).
-const mcp = createMcp({ secrets, log: (kind, data) => logLine(kind, data) });
+// onElicit: a server's own "Allow once / Don't allow" mid-call (Google asks before reading most mail) shows as the
+// input bubble's buttons.
+const mcp = createMcp({ secrets, log: (kind, data) => logLine(kind, data), onElicit: createElicit({ ask, isYes, log: (kind, data) => logLine(kind, data) }) });
 tools.push(...createMcpTools({
   mcp, ask, isYes, userName, checkCall: checkMcpCall, openUrl: (u) => openUrl(u),
   allowActions: () => !!config.allowActions, skipAllow: () => !!config.allowActions && !!config.skipAllow,

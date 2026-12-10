@@ -49,10 +49,11 @@ export function toConfig(name, e = {}) {
 export const whereOf = (e) => (e.url ? e.url : [e.command, ...(e.args ?? [])].join(' '));
 
 // manager: gg's MCPClientManager (a fake in tests). secrets: { get, set, delete } from secrets.mjs.
-export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {} } = {}) {
+// onElicit: answers a server's mid-call question (Google's "Allow once / Don't allow"); without it none is declared.
+export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager = null, loadManager = defaultManager, paths = importPaths(), log = () => {}, onElicit } = {}) {
   const live = new Map(); // name → { ok, tools, error, requiresAuth, needsKey }
   let mgr = manager, started = null;
-  const getManager = async () => (mgr ??= await loadManager());
+  const getManager = async () => (mgr ??= await loadManager(onElicit ? { onElicit } : {}));
   const read = () => { const j = readJson(file, { backup: true }); return j && typeof j.mcpServers === 'object' && j.mcpServers ? j : { mcpServers: {} }; };
   const write = (j) => writeJson(file, j, { backup: true });
   const secretName = (server, key) => `mcp-${createHash('sha256').update(`${server}\0${key}`).digest('hex').slice(0, 16)}`;
@@ -220,10 +221,59 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
 }
 
 // gg's client, loaded only when a connection is first needed.
-async function defaultManager() {
+async function defaultManager(opts = {}) {
   // By path, not gg-engine's root, for the same reason as the web tools in tools.mjs (a much smaller bundle).
   const { MCPClientManager } = await import('@kenkaiiii/gg-engine/internal/core/mcp/index.js');
-  return new MCPClientManager();
+  // modernProtocol: the 2026-07-28 handshake, falling back to the older one for servers without it. Google's servers
+  // need it to ask before a call (approvals ride in the call's result); others are unchanged.
+  return new MCPClientManager({ modernProtocol: true, ...opts });
+}
+
+// ---------- a server asking mid-call (MCP form elicitation) ----------
+// Google's Workspace servers ask before reading mail from outside the account's organization (every sender, for a
+// gmail.com account) or sending: { message, requestedSchema: { properties: { approval_choice: { enum, enumNames } } } }.
+// The input bubble has two buttons, so a question with one choice field becomes Allow / Don't allow, and Allow picks
+// the "once" choice: a standing approval is for Google's own settings, not a button pressed in passing.
+// Anything else (free text, several fields) is declined, so the call fails with the server's own explanation.
+const DENY = /^(deny|decline|reject|no|don'?t|do not|never|cancel)/i;
+const plain = (md) => String(md ?? '').replace(/\*{1,2}|__|`/g, '').replace(/^#+\s*/gm, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\n{2,}/g, '\n').trim();
+/** { question, choices, answer(yes) → ElicitResult } for the input bubble, or null when it can't be asked as yes/no. */
+export function approvalAsk({ server, message, requestedSchema }) {
+  const props = Object.entries(requestedSchema?.properties ?? {});
+  if (props.length !== 1) return null;
+  const [key, field] = props[0];
+  const text = clipText(plain(message) || `${server} asks to go ahead.`, 600);
+  const question = `${server}: ${text}`;
+  if (field?.type === 'boolean') {
+    return { question, choices: ['Allow', "Don't allow"], answer: (yes) => ({ action: 'accept', content: { [key]: !!yes } }) };
+  }
+  const values = Array.isArray(field?.enum) ? field.enum.map(String)
+    : Array.isArray(field?.oneOf) ? field.oneOf.map((o) => o?.const).filter((v) => v != null).map(String) : [];
+  if (!values.length) return null;
+  const labels = Array.isArray(field.enumNames) ? field.enumNames.map(String)
+    : Array.isArray(field?.oneOf) ? field.oneOf.map((o) => String(o?.title ?? o?.const)) : values;
+  const label = (v) => labels[values.indexOf(v)] ?? v;
+  const yesV = values.find((v) => /^allow_once$/i.test(v)) ?? values.find((v) => /once/i.test(v) && !DENY.test(v) && !DENY.test(label(v)))
+    ?? values.find((v) => !DENY.test(v) && !DENY.test(label(v)));
+  const noV = values.find((v) => /^deny_once$/i.test(v)) ?? values.find((v) => DENY.test(v) || DENY.test(label(v)));
+  if (yesV == null) return null;
+  return {
+    question, choices: [label(yesV), noV != null ? label(noV) : "Don't allow"],
+    answer: (yes) => (yes ? { action: 'accept', content: { [key]: yesV } } : noV != null ? { action: 'accept', content: { [key]: noV } } : { action: 'decline' }),
+  };
+}
+
+/** onElicit for createMcp: asks with the input bubble; unanswered for five minutes counts as a no. */
+export function createElicit({ ask, isYes, log = () => {}, timeoutMs = 5 * 60_000 }) {
+  return async (req) => {
+    const q = approvalAsk(req);
+    if (!q) { log('mcp_elicit_unsupported', { server: req?.server }); return { action: 'decline' }; }
+    const stop = new AbortController(), timer = setTimeout(() => stop.abort(), timeoutMs);
+    const reply = await ask({ placeholder: q.question, choices: q.choices }, stop.signal).catch(() => null).finally(() => clearTimeout(timer));
+    const res = stop.signal.aborted ? { action: 'cancel' } : q.answer(isYes(reply));
+    log('mcp_elicit', { server: req.server, action: res.action, choice: res.content ? Object.values(res.content)[0] : undefined });
+    return res;
+  };
 }
 
 // ---------- the chat's tools ----------
