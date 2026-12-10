@@ -118,6 +118,12 @@ fn windows_main(cmd: &str, args: &[String]) -> ! {
         // Where the user is right now: the app in front (never Roamies), its window's title, and a browser's address.
         "front" => {
             let mut o = json!({ "ok": true });
+            // With several monitors: how many, and which one has the mouse pointer (where the user is).
+            let count = win::monitors().len();
+            if count > 1 {
+                o["monitors"] = count.into();
+                o["cursorMonitor"] = win::monitor_of_cursor().into();
+            }
             let Some(w) = resolve("front") else { out(o) };
             o["app"] = w.app.clone().into();
             o["exe"] = w.exe.clone().into();

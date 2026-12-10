@@ -2,7 +2,7 @@
 // working on, and "monitor:N" names one whole display for take_screenshot and draw. Run: npm test
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { describeMonitor, formatWindows, monitorTarget } from '../tools.mjs';
+import { describeMonitor, formatWindows, frontLine, monitorTarget } from '../tools.mjs';
 
 const twoMonitors = {
   ok: true,
@@ -65,4 +65,16 @@ test('a monitor with no windows says so; a window on an unknown monitor still sh
 test('Linux lists (workspaces, no monitors field) are unchanged', () => {
   const text = formatWindows({ activeWorkspace: 1, windows: [{ id: 1, app: 'kitty', workspace: 1 }] });
   assert.equal(text, 'Workspace 1 (current):\n  window:1  kitty');
+});
+
+test('the live "where they are" line names the monitor with the mouse, not the one with the app in front', () => {
+  // Clicked into Terminal on the left, then moved only the mouse to the right monitor and asked.
+  const line = frontLine({ app: 'Terminal', monitor: 1, monitors: 2, cursorMonitor: 2 }, 'Dexter');
+  assert.match(line, /Dexter's mouse pointer is on monitor 2, so that is "this monitor" \(Terminal is on monitor 1, but the mouse decides\); "my other monitor" means monitor 1\./);
+  assert.match(line, /take_screenshot target 'monitor:N'/);
+  // Same monitor: no "but the mouse decides".
+  assert.match(frontLine({ app: 'Terminal', monitor: 1, monitors: 2, cursorMonitor: 1 }, 'Dexter'), /monitor 1, so that is "this monitor"; "my other monitor" means monitor 2\./);
+  // One monitor, or an older helper: the line is as before.
+  assert.doesNotMatch(frontLine({ app: 'Terminal', monitor: 1 }, 'Dexter'), /Monitors/);
+  assert.doesNotMatch(frontLine({ app: 'Terminal', monitors: 1, cursorMonitor: 1 }, 'Dexter'), /Monitors/);
 });

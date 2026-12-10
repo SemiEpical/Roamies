@@ -283,7 +283,16 @@ export function frontLine(f, who = 'The user') {
   let url = '';
   try { if (f.url) { const u = new URL(f.url); url = /^https?:$/.test(u.protocol) ? cut(u.host + u.pathname.replace(/\/$/, ''), 120) : ''; } } catch { /* not a URL */ }
   const title = f.title ? ` — "${cut(String(f.title).replace(/\s+/g, ' ').trim(), 120)}"` : '';
-  return `- Right now ${who} is in ${f.app}${title}${url ? ` (${url})` : ''}. This was just checked and overrides any app or page from earlier messages; they can still ask about something elsewhere.`;
+  return `- Right now ${who} is in ${f.app}${title}${url ? ` (${url})` : ''}. This was just checked and overrides any app or page from earlier messages; they can still ask about something elsewhere.${monitorsLine(f, who)}`;
+}
+// Several monitors: the one with the mouse pointer is where the user is, even when the app in front is on another
+// (they moved the mouse over and asked, often by voice, without clicking), so "my other monitor" is never that one.
+export function monitorsLine(f, who = 'The user') {
+  const n = Number(f?.monitors), here = Number(f?.cursorMonitor);
+  if (!(n > 1) || !(here >= 1 && here <= n)) return '';
+  const others = Array.from({ length: n }, (_, i) => i + 1).filter((m) => m !== here);
+  const app = Number(f.monitor) && Number(f.monitor) !== here ? ` (${f.app} is on monitor ${f.monitor}, but the mouse decides)` : '';
+  return `\n- Monitors: ${n}, numbered from the left. ${who}'s mouse pointer is on monitor ${here}, so that is "this monitor"${app}; "my other monitor" means ${others.map((m) => `monitor ${m}`).join(' or ')}. To see one: take_screenshot target 'monitor:N'.`;
 }
 
 // Git settings a downloaded repo's own config could use to run a program from a "read-only" git status or log:
