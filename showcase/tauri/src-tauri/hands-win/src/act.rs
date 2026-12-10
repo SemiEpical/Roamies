@@ -148,6 +148,26 @@ fn take_real() -> bool {
     true
 }
 
+/// After a background step: if the target app (pid) pulled itself in front of the window the user was in (`fg`),
+/// put theirs back. Some apps activate their window when a control is pressed through UI Automation (Opera with
+/// YouTube's player buttons), which would send the user's typing into them. Watches briefly: it can come late.
+/// True if it had to.
+fn keep_users_window(fg: HWND, pid: u32) -> bool {
+    if fg.0.is_null() || pid_of(fg) == pid || is_roamies(pid_of(fg), &proc_names(pid_of(fg)).1) {
+        return false;
+    }
+    let mut gave_back = false;
+    for _ in 0..5 {
+        let now = front_hwnd();
+        if now != fg && !now.0.is_null() && front_pid() == Some(pid) {
+            force_front(fg);
+            gave_back = true;
+        }
+        ms(60);
+    }
+    gave_back
+}
+
 /// Gives the cursor and the front app back, if a step borrowed them.
 pub fn give_back() {
     let (saved, win) = {
@@ -610,16 +630,19 @@ impl Ctx {
                     return Err(format!("Stopped before clicking \"{text}\": it could delete, pay, send or sign out, and the user hasn't said yes to that. Tell them, and let them click it themselves."));
                 }
                 self.emit_step("click_text", Some(&e), None, &text, None);
-                let pressed = match tree.index_of(&e.el) {
-                    Some(k) => tree.press_text(k),
-                    None => press(&e.el),
-                };
-                // A player's Play/Pause button the app won't press in the background, while the user is typing or
-                // using the mouse: the media key does the same, without taking their keyboard or bringing the window
-                // forward (a real click would, and their next keys would land in the video).
-                if !pressed && is_play_pause(&text) && idle_ms() < 2500 {
+                // A player's Play/Pause button while the user is typing or using the mouse: the media key, which needs
+                // no focus. Pressing the button can't be trusted to stay in the background (Opera brings its window
+                // forward when YouTube's is pressed through UI Automation; a real click always does), and the user's
+                // next keys would land in the video.
+                let media = is_play_pause(&text) && idle_ms() < 2500;
+                let pressed = media
+                    || match tree.index_of(&e.el) {
+                        Some(k) => tree.press_text(k),
+                        None => press(&e.el),
+                    };
+                if media {
                     press_combo(0, 0xB3);
-                    self.done.push(format!("pressed the play/pause media key instead of clicking \"{text}\" (it couldn't be pressed in the background, and the user was busy)"));
+                    self.done.push(format!("pressed the play/pause media key for \"{text}\" (the user was busy, and the media key needs no focus)"));
                 } else {
                     if !pressed {
                         let Some(f) = live_rect(&e.el).or(e.r) else { return Err(format!("Step {n}: couldn't click \"{q}\".")) };
@@ -1076,8 +1099,20 @@ pub fn act(arg: &str) -> ! {
                 c.stop(format!("Step {}: {other} is in front instead of {}, so I stopped before typing into the wrong app.", i + 1, c.w.app));
             }
         }
+        // The user's window before a background step, to give it back if the app grabs the focus on its own.
+        let (fg_before, borrowed_before) = (front_hwnd(), B.lock().unwrap().fg_active);
         if let Err(e) = c.step(s, what, &mut sig_before, &early) {
             c.stop(e);
+        }
+        let (bg_now, borrowed_now) = {
+            let b = B.lock().unwrap();
+            (b.bg, b.fg_active)
+        };
+        let presses = ["click", "click_text", "press_button", "choose", "hover", "set", "fill", "tab"].contains(&what);
+        if presses && bg_now && !borrowed_before && !borrowed_now && keep_users_window(fg_before, c.w.pid) {
+            if let Some(last) = c.done.last_mut() {
+                last.push_str(&format!(" ({} took the focus; gave it back to the user's window)", c.w.app));
+            }
         }
         if B.lock().unwrap().used_real {
             if let Some(last) = c.done.last_mut() {
