@@ -114,7 +114,10 @@ const google = {
   calls.length = 0;
   const got = JSON.parse((await gmailNewest(call, { query: 'in:inbox', pageSize: 4 }))[0].text).threads.map((t) => t.id);
   assert.deepEqual(got, inbox.slice(0, 4).map((t) => t.id));
-  assert.deepEqual(calls, ['(in:inbox) newer_than:1d', '(in:inbox) newer_than:3d']);
+  const numbered = JSON.parse((await gmailNewest(call, { query: 'in:inbox', pageSize: 4 }))[0].text);
+  assert.deepEqual(numbered.threads.map((t) => t.position), [1, 2, 3, 4]);
+  assert.match(numbered.order, /position N the Nth newest/);
+  assert.deepEqual(calls, ['(in:inbox) newer_than:1d', '(in:inbox) newer_than:3d', '(in:inbox) newer_than:1d', '(in:inbox) newer_than:3d']);
   // A dated query is left as it is (one widened search); a thread with a newer reply sorts by that reply.
   calls.length = 0;
   await gmailNewest(call, { query: 'in:inbox newer_than:2d', pageSize: 2 });
