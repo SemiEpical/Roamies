@@ -994,7 +994,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       },
       ...(process.platform === 'win32' ? [{
         name: 'read_gmail_on_screen',
-        description: `Read ${userName}'s Gmail that the connection can't return because a Workspace data-protection policy hides it (you saw omittedContent / DATA_PROTECTION_POLICY from use_connection). The connection omits those threads entirely — no id, no subject — so there's nothing to fetch; this opens ${userName}'s own signed-in Gmail in the browser, where the rule doesn't apply, in a background window on their other monitor, reads what's on screen, and closes it, without taking their focus (a browser launch borrows the foreground for a moment, so a keystroke or two of theirs can slip through then). Step 1, no open_subject: it opens the inbox (or a search) and returns the list newest first — the real newest, not the connection's filtered view. Read it, then, for the newest or the one asked for, call again with open_subject set to that subject's first few words to open and read the whole message. query: a Gmail search to open instead of the inbox ("from:suu", "newer_than:2d"). account: the Gmail profile number only if hadzik.org isn't the first account signed in (default 0, i.e. /u/0). Use it for mail the connection withholds, not as a way around an ordinary use_connection that worked.`,
+        description: `See ${userName}'s Gmail that the connection can't return because a Workspace data-protection policy hides it (you saw omittedContent / DATA_PROTECTION_POLICY from use_connection). The connection drops those threads entirely — no id, no subject — so there's nothing to fetch; this opens ${userName}'s own signed-in Gmail in the browser, where the rule doesn't apply, in a background window on their other monitor, and returns a SCREENSHOT of it, then closes it, without taking their focus (a browser launch borrows the foreground for a moment, so a keystroke or two of theirs can slip through then). You read the picture, the way you read any screenshot. Step 1, no open_subject: it shows the inbox (or a search), newest at the TOP — the real newest, not the connection's filtered view. To read a message in full, call again with open_subject set to its subject's first few distinctive words (copied from the picture): it opens that conversation and screenshots it. query: a Gmail search to open instead of the inbox ("from:suu", "newer_than:2d"). account: the Gmail profile number only if hadzik.org isn't the first account signed in (default 0, i.e. /u/0). Use it for mail the connection withholds, not as a way around an ordinary use_connection that worked.`,
         parameters: z.object({ query: z.string().max(200).optional(), open_subject: z.string().max(200).optional(), account: z.number().int().min(0).max(9).optional(), browser_exe: z.string().max(400).optional() }),
         execute: async ({ query, open_subject, account = 0, browser_exe }) => {
           if (!CAN_RUN) throw new Error('Reading Gmail on screen needs the Roamies app on Windows.');
@@ -1010,28 +1010,25 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           const opened = await hands('peek', url, exe, other ? `monitor:${other}` : '');
           const win = opened.window?.id;
           if (win == null) throw new Error('Opened Gmail but got no window back to read.');
-          // Gmail is a single-page app, so give it a moment, then read the window's text; keep reading until it fills.
-          const readWin = async () => {
-            let best = '';
-            for (let i = 0; i < 4; i++) {
-              await new Promise((r) => setTimeout(r, 1300));
-              const res = await hands('ui', `window:${win}`).catch(() => null);
-              const text = [res?.texts, res?.elsewhere].flat().filter((s) => typeof s === 'string' && s.trim()).join('\n').trim();
-              if (text.length > best.length) best = text;
-              if (best.length > 400) break;
-            }
-            return best;
-          };
-          // Open one conversation first if asked: a background click on its subject, which doesn't take their keyboard.
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          // Gmail is a single-page app and this window is cold, so give the inbox time to render before anything else.
+          await wait(3200);
+          // Open one conversation first if asked: a background click on its subject, which doesn't take the keyboard.
           if (open_subject && open_subject.trim()) {
-            await new Promise((r) => setTimeout(r, 1800));
             await hands('act', JSON.stringify({ window: win, steps: [{ do: 'click_text', text: open_subject.trim() }] })).catch(() => {});
+            await wait(2200); // let the conversation open and render
           }
-          const best = await readWin();
+          // A screenshot of the window, read by eye — far more reliable than scraping Gmail's accessibility tree.
+          // If the window grab fails (some browsers resist it in the background), fall back to the whole monitor.
+          const file = path.join(os.tmpdir(), `gmail-${Date.now()}.jpg`);
+          let shot = await handsShot(file, `window:${win}`).catch(() => null);
+          if (!shot && other) shot = await handsShot(file, `monitor:${other}`).catch(() => null);
           await hands('close', `window:${win}`).catch(() => {});
-          if (!best) throw new Error(`Opened ${url} but read no text. The profile number may be wrong (tried /u/${account}) or the page didn't finish loading. Check the account with ${userName}, then try again.`);
-          const what = open_subject ? `the message "${open_subject}"` : query ? `the search "${query}"` : 'the inbox (newest first)';
-          return `Read from ${userName}'s own Gmail on screen — ${what} — including mail the connection's data-protection policy hides:\n\n${best}`;
+          fs.unlink(file).catch(() => {});
+          if (!shot) throw new Error(`Opened ${url} but couldn't capture the window. Tell ${userName} the Gmail window may be behind another on that monitor.`);
+          const what = open_subject ? `the message "${open_subject}" opened` : query ? `the search "${query}"` : 'the inbox, newest at the top';
+          shot.content.unshift({ type: 'text', text: `${userName}'s own Gmail on screen — ${what} — including mail the connection's data-protection policy hides from it. Read it from the picture; the newest is at the top. For a message's full text, call read_gmail_on_screen again with open_subject.` });
+          return shot;
         },
       }] : []),
       {
