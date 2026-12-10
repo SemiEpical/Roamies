@@ -9,7 +9,7 @@ import path from 'node:path';
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'roamies-elicit-test-'));
 process.env.HOME = TMP; process.env.USERPROFILE = TMP; delete process.env.ROAMIES_DATA_DIR;
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
-const { approvalAsk, createElicit, createMcp } = await import('../mcp.mjs');
+const { approvalAsk, createElicit, createMcp, newestFirst } = await import('../mcp.mjs');
 const { isYes } = await import('../safety.mjs');
 
 const google = {
@@ -64,6 +64,16 @@ const google = {
   assert.deepEqual(await slow(google), { action: 'cancel' });
 }
 
+// Gmail's search order (as it came back for a real inbox) put newest first by id; other results untouched.
+{
+  const got = JSON.stringify({ resultCountEstimate: '76', threads: [{ id: '1a25ee909caf7744' }, { id: '1a243550e4a97af1' }, { id: '1a25ee8454cfd6f5' }, { id: '1a25416238804ec1' }, { id: '1a243557296d66f3' }] });
+  const ids = (r) => JSON.parse(r).threads.map((t) => t.id);
+  assert.deepEqual(ids(newestFirst(got)), ['1a25ee909caf7744', '1a25ee8454cfd6f5', '1a25416238804ec1', '1a243557296d66f3', '1a243550e4a97af1']);
+  assert.deepEqual(ids(newestFirst([{ type: 'text', text: got }])[0].text), ids(newestFirst(got)));
+  assert.equal(newestFirst('{"threads":[{"id":"b"},{"id":"a"}]}'), '{"threads":[{"id":"b"},{"id":"a"}]}');
+  assert.equal(newestFirst('plain text'), 'plain text');
+  assert.equal(newestFirst('{not json'), '{not json');
+}
 // End to end: gg's client, as Roamies makes it, against a server that answers tools/call like Google's /mcp/v1:
 // "input_required" with an approval_choice form, then the result once the call comes back with the answer.
 const seen = [];
