@@ -21,7 +21,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetCursorPos, EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, GWL_EXSTYLE, SWP_NOACTIVATE,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, GWL_EXSTYLE, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_RESTORE, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 
@@ -506,23 +506,25 @@ pub fn window_at(x: f64, y: f64) -> Option<Win> {
     windows().into_iter().find(|w| w.r.contains(x, y))
 }
 
-/// Move a window onto monitor `n` (1-based, numbered as `monitors`), keeping its size (clamped to the monitor),
-/// without activating it or changing the z-order — so the user keeps the keyboard and their window stays in front.
+/// Move a window onto monitor `n` (1-based, numbered as `monitors`) and size it to fill that monitor, without
+/// changing the z-order — so a whole-monitor screenshot is exactly this window (a background browser window
+/// screenshots black, but a monitor grab is reliable, so the sidecar reads the monitor, not the window).
+///
+/// A browser usually opens its new window MAXIMIZED, and Windows ignores SetWindowPos on a maximized window —
+/// which is why the window stayed on the screen it opened on no matter how often we re-placed it. Un-maximize
+/// first (SW_RESTORE briefly activates the window; peek/the caller hand the user's focus straight back), then
+/// move and fill. SWP_NOACTIVATE keeps the move itself from stealing focus.
 pub fn place_on_monitor(h: HWND, n: usize) -> bool {
     let Some(m) = monitors_ordered().into_iter().nth(n.wrapping_sub(1)) else {
         return false;
     };
-    let mut r = RECT::default();
-    if unsafe { GetWindowRect(h, &mut r) }.is_err() {
-        return false;
+    unsafe {
+        if IsZoomed(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
     }
     let (mw, mh) = (m.px.right - m.px.left, m.px.bottom - m.px.top);
-    let w = (r.right - r.left).clamp(200, mw);
-    let ht = (r.bottom - r.top).clamp(200, mh);
-    // Centred on the target monitor, so the whole window (title bar included) lands on it.
-    let x = m.px.left + ((mw - w) / 2).max(0);
-    let y = m.px.top + ((mh - ht) / 2).max(0);
-    unsafe { SetWindowPos(h, None, x, y, w, ht, SWP_NOACTIVATE | SWP_NOZORDER) }.is_ok()
+    unsafe { SetWindowPos(h, None, m.px.left, m.px.top, mw, mh, SWP_NOACTIVATE | SWP_NOZORDER) }.is_ok()
 }
 
 /// Ask a window to close, the way clicking its X does (WM_CLOSE). Best effort.

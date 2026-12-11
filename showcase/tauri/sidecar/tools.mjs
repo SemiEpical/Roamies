@@ -1005,10 +1005,12 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           // window with the same URL — its --new-window dedups to the open tab otherwise, and peek can only adopt a
           // genuinely new window. Gmail ignores unknown params, so this changes nothing the user sees.
           const url = `https://mail.google.com/mail/u/${account}/?nr=${Date.now()}#${hash}`;
-          // Put it on the monitor the user is NOT on (the mouse pointer's is "this monitor"), so it stays out of their way.
+          // Put it on the monitor the user is NOT working on, so it stays out of their way. Prefer the monitor of
+          // the window they have focused (steady — it's where they're working) over the mouse pointer's, which
+          // drifts and had us open on their screen when the pointer happened to rest on the far monitor.
           const front = await hands('front').catch(() => ({}));
           const count = Number(front.monitors) || 1;
-          const here = Number(front.cursorMonitor) || Number(front.monitor) || 1;
+          const here = Number(front.monitor) || Number(front.cursorMonitor) || 1;
           const other = count > 1 ? (Array.from({ length: count }, (_, i) => i + 1).find((n) => n !== here) ?? null) : null;
           const opened = await hands('peek', url, exe, other ? `monitor:${other}` : '');
           const win = opened.window?.id;
@@ -1021,14 +1023,18 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             await hands('act', JSON.stringify({ window: win, steps: [{ do: 'click_text', text: open_subject.trim() }] })).catch(() => {});
             await wait(2200); // let the conversation open and render
           }
-          // Re-assert the window's monitor now the page has settled: a browser can move its own window back to a
-          // remembered spot during load, overriding where peek first put it. This doesn't take focus.
-          if (other) await hands('place', `window:${win}`, `monitor:${other}`).catch(() => {});
-          // A screenshot of the window, read by eye — far more reliable than scraping Gmail's accessibility tree.
-          // If the window grab fails (some browsers resist it in the background), fall back to the whole monitor.
+          // Now the page has settled, put the window on the far monitor and size it to fill that monitor, then
+          // screenshot the WHOLE MONITOR rather than the window. A background browser window grabs black, but a
+          // monitor grab is reliable — and with the window filling the monitor, that grab is exactly Gmail. Read
+          // back the monitor the window actually landed on (place reports it) and capture that one. place first
+          // un-maximizes the window, which a browser otherwise opens maximized and pinned to its original screen.
+          const placed = other ? await hands('place', `window:${win}`, `monitor:${other}`).catch(() => null) : null;
+          await wait(900); // let Gmail reflow to the window's new size before the shot
+          const shotMon = Number(placed?.monitor) || other;
           const file = path.join(os.tmpdir(), `gmail-${Date.now()}.jpg`);
-          let shot = await handsShot(file, `window:${win}`).catch(() => null);
-          if (!shot && other) shot = await handsShot(file, `monitor:${other}`).catch(() => null);
+          let shot = shotMon ? await handsShot(file, `monitor:${shotMon}`).catch(() => null) : null;
+          // One monitor only (no "other"), or the monitor grab failed: fall back to the window grab.
+          if (!shot) shot = await handsShot(file, `window:${win}`).catch(() => null);
           await hands('close', `window:${win}`).catch(() => {});
           fs.unlink(file).catch(() => {});
           if (!shot) throw new Error(`Opened ${url} but couldn't capture the window. Tell ${userName} the Gmail window may be behind another on that monitor.`);
