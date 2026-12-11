@@ -1021,6 +1021,9 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
             await hands('act', JSON.stringify({ window: win, steps: [{ do: 'click_text', text: open_subject.trim() }] })).catch(() => {});
             await wait(2200); // let the conversation open and render
           }
+          // Re-assert the window's monitor now the page has settled: a browser can move its own window back to a
+          // remembered spot during load, overriding where peek first put it. This doesn't take focus.
+          if (other) await hands('place', `window:${win}`, `monitor:${other}`).catch(() => {});
           // A screenshot of the window, read by eye — far more reliable than scraping Gmail's accessibility tree.
           // If the window grab fails (some browsers resist it in the background), fall back to the whole monitor.
           const file = path.join(os.tmpdir(), `gmail-${Date.now()}.jpg`);

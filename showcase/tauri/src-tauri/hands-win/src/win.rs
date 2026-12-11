@@ -540,8 +540,20 @@ pub fn post_close(h: HWND) {
 pub fn peek(url: &str, exe: &str, mon: Option<usize>) -> Result<Value, String> {
     let prev = front_hwnd();
     let before: std::collections::HashSet<i64> = windows().iter().map(|w| w.id).collect();
+    // Ask the browser to open the window on the target monitor from the start (Chromium honours these on a cold
+    // start). A warm instance may ignore them and use its remembered spot, so place_on_monitor still runs below, and
+    // the sidecar re-places once the page has settled — Chromium can move its own window about during load.
+    let mut cli: Vec<String> = vec!["--new-window".into()];
+    if let Some(n) = mon {
+        if let Some(m) = monitors_ordered().into_iter().nth(n.wrapping_sub(1)) {
+            let (w, h) = (m.px.right - m.px.left, m.px.bottom - m.px.top);
+            cli.push(format!("--window-position={},{}", m.px.left, m.px.top));
+            cli.push(format!("--window-size={},{}", (w - 40).max(400), (h - 80).max(400)));
+        }
+    }
+    cli.push(url.into());
     std::process::Command::new(exe)
-        .args(["--new-window", url])
+        .args(&cli)
         .spawn()
         .map_err(|e| format!("Couldn't start the browser ({exe}): {e}"))?;
     let mailish = |t: &str| {

@@ -17,6 +17,7 @@
 //   roamies-hands act <json>                   {"app":"Notepad","steps":[{"do":"fill","field":"Text editor","text":"hi"}]}
 //   roamies-hands peek <url> <browser-exe> [monitor:<n>]   open a URL in a new background browser window (on
 //                                              monitor n if given) without taking the user's focus; returns its window
+//   roamies-hands place window:<id> monitor:<n>  move a window onto monitor n without taking focus
 //   roamies-hands close window:<id>            ask a window to close (WM_CLOSE)
 //   roamies-hands --self-test                  the logic checks (no windows needed)
 //   roamies-hands --smoke                      a real run against Notepad (CI)
@@ -285,6 +286,14 @@ fn windows_main(cmd: &str, args: &[String]) -> ! {
             let Some(w) = arg(1).and_then(resolve) else { fail("usage: close window:<id>") };
             win::post_close(win::hwnd(w.id));
             out(json!({ "ok": true, "closed": w.id }))
+        }
+        // Move a window onto a monitor without taking focus. Used to re-assert a peeked window's spot after the page
+        // has settled, since a browser can reposition its own window to a remembered place during load.
+        "place" => {
+            let Some(w) = arg(1).and_then(resolve) else { fail("usage: place window:<id> monitor:<n>") };
+            let Some(n) = arg(2).and_then(|t| t.strip_prefix("monitor:")).and_then(|s| s.trim().parse::<usize>().ok()) else { fail("usage: place window:<id> monitor:<n>") };
+            let ok = win::place_on_monitor(win::hwnd(w.id), n);
+            out(json!({ "ok": ok, "window": w.id, "monitor": win::monitor_of_window(win::hwnd(w.id)) }))
         }
         // secret-* is handled by the sidecar on Windows (secrets.mjs).
         other => fail(&format!("unknown command {other}")),
