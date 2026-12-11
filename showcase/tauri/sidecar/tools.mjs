@@ -1001,7 +1001,10 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           const exe = (browser_exe && browser_exe.trim()) || await findOperaGx();
           if (!exe) throw new Error(`Couldn't find Opera GX on this computer. Tell ${userName} to give the full path to its opera.exe (or pass browser_exe), then try again.`);
           const hash = query && query.trim() ? `search/${encodeURIComponent(query.trim())}` : 'inbox';
-          const url = `https://mail.google.com/mail/u/${account}/#${hash}`;
+          // A unique query param so Opera opens a NEW window every time instead of raising an already-open Gmail
+          // window with the same URL — its --new-window dedups to the open tab otherwise, and peek can only adopt a
+          // genuinely new window. Gmail ignores unknown params, so this changes nothing the user sees.
+          const url = `https://mail.google.com/mail/u/${account}/?nr=${Date.now()}#${hash}`;
           // Put it on the monitor the user is NOT on (the mouse pointer's is "this monitor"), so it stays out of their way.
           const front = await hands('front').catch(() => ({}));
           const count = Number(front.monitors) || 1;
